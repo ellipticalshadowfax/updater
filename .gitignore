@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+*.key
+/build/
+/dist/
+
+# Operator-private material: your real specs, trust files, delegations, drafts, release outputs, OS images
+/release/
+/local/

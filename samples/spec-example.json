@@ -1,0 +1,130 @@
+{
+ "version": 5,
+ "exclude": [
+  "metadata.db",
+  "thumbs.db",
+  "desktop.ini",
+  ".ds_store",
+  "~$*",
+  "*.sync-conflict-*"
+ ],
+ "exclude_dirs": [
+  ".thumbnails",
+  ".trash",
+  "$recycle.bin",
+  "system volume information"
+ ],
+ "exclude_paths": [],
+ "sidecars": {
+  "exts": [
+   ".opf",
+   ".jpg",
+   ".png",
+   ".xmp"
+  ],
+  "rules": [
+   "calibre-folder",
+   "same-stem"
+  ]
+ },
+ "collections": {
+  "example-favorites": {
+   "title": {
+    "en": "Example Favorites"
+   },
+   "type": "books",
+   "lang": "en",
+   "dest": "Example Favorites",
+   "atomic": false,
+   "version": 1,
+   "src": "Example Favorites",
+   "default": true
+  },
+  "example-manuals-epub": {
+   "title": {
+    "en": "Example Manuals (EPUB)"
+   },
+   "type": "books",
+   "lang": "en",
+   "dest": "Example Manuals",
+   "atomic": false,
+   "version": 1,
+   "src": "Example Manuals",
+   "include": [
+    "*.epub"
+   ],
+   "default": false
+  },
+  "example-manuals-pdf": {
+   "title": {
+    "en": "Example Manuals (PDF)"
+   },
+   "type": "books",
+   "lang": "en",
+   "dest": "Example Manuals",
+   "atomic": false,
+   "version": 1,
+   "src": "Example Manuals",
+   "include": [
+    "*.pdf"
+   ]
+  },
+  "example-manuals-index": {
+   "title": {
+    "en": "Example Manuals (index files)"
+   },
+   "type": "books",
+   "lang": "en",
+   "dest": "Example Manuals",
+   "atomic": false,
+   "version": 1,
+   "src": "Example Manuals",
+   "include": [
+    "*.csv"
+   ]
+  },
+  "example-library": {
+   "title": {
+    "en": "Example Library (Calibre-style folders)"
+   },
+   "type": "books",
+   "lang": "en",
+   "dest": "Example Library",
+   "atomic": false,
+   "version": 1,
+   "src": "Example Library",
+   "sidecars": {
+    "exts": [
+     ".opf",
+     ".jpg"
+    ],
+    "rules": [
+     "calibre-folder"
+    ]
+   }
+  },
+  "example-videos": {
+   "title": {
+    "en": "Example Videos"
+   },
+   "type": "video",
+   "lang": "en",
+   "dest": "Videos",
+   "atomic": false,
+   "version": 1,
+   "src": "Example Videos"
+  },
+  "example-system": {
+   "title": {
+    "en": "System"
+   },
+   "type": "books",
+   "lang": "en",
+   "dest": "System",
+   "atomic": false,
+   "version": 1,
+   "src": "System",
+   "default": true
+  }
+ }
+}

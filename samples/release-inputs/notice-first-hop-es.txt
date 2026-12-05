@@ -1,0 +1,13 @@
+Hay una nueva versión del programa Launcher en su unidad, en la carpeta Library\Launcher update. Todavía no está instalada. Para instalarla:
+
+1. Cierre el Launcher.
+2. Abra esa carpeta en el Explorador de Windows, haga clic en la barra de direcciones, escriba cmd y pulse Intro. En la ventana negra escriba esto y pulse Intro:
+   certutil -hashfile SHA256SUMS.txt SHA256
+3. El número largo que aparece debe ser exactamente: @SUMS_SHA256@
+   Si difiere en un solo caracter, DETÉNGASE. No instale. Pregunte a la persona que le dio esta unidad.
+4. En la misma ventana escriba powershell y pulse Intro, luego pegue esta línea y pulse Intro. No debe mostrar nada; cualquier línea que empiece con BAD significa que un archivo no coincide, así que DETÉNGASE:
+   Get-Content SHA256SUMS.txt | ForEach-Object { $h, $p = $_ -split '  ', 2; if ((Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLower() -ne $h) { 'BAD: ' + $p } }
+5. Copie todo lo de esa carpeta, menos SHA256SUMS.txt, sobre los archivos del Launcher en la parte superior de la unidad (la carpeta que contiene Launcher.exe). Responda Sí para reemplazar. No toque trust.json, online.json ni la carpeta ClientAuth. Sus libros no se ven afectados.
+6. Abra el Launcher de nuevo.
+
+Esta nota está firmada con la clave raíz sin conexión, por eso puede indicar el número de arriba. Las actualizaciones posteriores las verifica el propio Launcher nuevo.

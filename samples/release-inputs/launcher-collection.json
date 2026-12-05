@@ -1,0 +1,17 @@
+{
+ "collections": {
+  "launcher-update": {
+   "title": {
+    "en": "Launcher update"
+   },
+   "type": "data",
+   "lang": "en",
+   "dest": "Launcher update",
+   "src": "Launcher update",
+   "atomic": false,
+   "version": 1,
+   "default": false,
+   "sidecars": null
+  }
+ }
+}

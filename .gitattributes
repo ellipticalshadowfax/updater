@@ -1,0 +1,5 @@
+# Keep line endings the same on every OS: the tests and the signed samples depend on exact byte sizes.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.png binary
+*.ico binary

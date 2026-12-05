@@ -1,0 +1,8 @@
+# Pins for the modern build (Windows 10/11), the newest Python that PyInstaller, PyNaCl and stem all support.
+# Installed and built on Linux, Python 3.12.3, 2026-12-01; PyInstaller 6.22.3 was the newest release then.
+# Nothing here has run on Windows.
+# Install with: python -m pip install -r packaging/requirements-build-modern.txt
+# (stem is source-only: if build isolation cannot fetch setuptools, install setuptools and wheel first and add --no-build-isolation.)
+pyinstaller==6.22.3
+pynacl==1.6.2
+stem==1.8.2

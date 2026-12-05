@@ -1,0 +1,4 @@
+{"format": 1,
+ "snowflake": ["snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 url=https://snowflake.example.invalid/ ice=stun:stun.example.invalid:3478"],
+ "obfs4": ["obfs4 192.0.2.5:443 0123456789ABCDEF0123456789ABCDEF01234567 cert=PLACEHOLDERCERTPLACEHOLDERCERTPLACEHOLDERCERTPLACEHOLDERCERTPLAC iat-mode=0"],
+ "webtunnel": ["webtunnel [2001:db8::1]:443 0123456789ABCDEF0123456789ABCDEF01234567 url=https://bridge.example.invalid/placeholder ver=0.0.1"]}

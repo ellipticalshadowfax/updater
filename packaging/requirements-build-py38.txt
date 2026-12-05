@@ -1,0 +1,8 @@
+# Pins for the best-effort Python 3.8 build (Windows 7/8/8.1). Installed and built on Linux, Python 3.8.20, 2026-12-01.
+# PyInstaller 5.13.2 is the last release line that runs on Python 3.8. Whether the Windows bootloader and DLLs
+# load on Windows 7 is NOT verified; nothing here has run on Windows.
+# Install with: python -m pip install -r packaging/requirements-build-py38.txt
+# (stem is source-only: if build isolation cannot fetch setuptools, install setuptools and wheel first and add --no-build-isolation.)
+pyinstaller==5.13.2
+pynacl==1.5.0
+stem==1.8.2

@@ -1,0 +1,13 @@
+A new version of the launcher program is on your drive, in the folder Library\Launcher update. It is not installed yet. To install it:
+
+1. Close the launcher.
+2. Open that folder in Windows Explorer, click the address bar, type cmd and press Enter. In the black window type this and press Enter:
+   certutil -hashfile SHA256SUMS.txt SHA256
+3. The long number it prints must be exactly: @SUMS_SHA256@
+   If it differs even by one character, STOP. Do not install. Ask the person who gave you this drive.
+4. Still in that window, type powershell and press Enter, then paste this one line and press Enter. It must print nothing; any line starting with BAD means a file does not match, so STOP:
+   Get-Content SHA256SUMS.txt | ForEach-Object { $h, $p = $_ -split '  ', 2; if ((Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLower() -ne $h) { 'BAD: ' + $p } }
+5. Copy everything in that folder except SHA256SUMS.txt over the launcher files at the top of the drive (the folder that holds Launcher.exe). Answer Yes to replace. Do not touch trust.json, online.json or the ClientAuth folder. Your books are not affected.
+6. Start the launcher again.
+
+This note is signed by the offline root key, so it can name the number above. Later updates are checked by the new launcher itself.

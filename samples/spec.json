@@ -1,0 +1,66 @@
+{
+ "version": 1,
+ "collections": {
+  "placeholder-history-en": {
+   "title": {
+    "en": "World History",
+    "es": "Historia Universal"
+   },
+   "type": "books",
+   "lang": "en",
+   "dest": "Books/History",
+   "atomic": false,
+   "version": 1
+  },
+  "placeholder-history-es": {
+   "title": {
+    "es": "Historia Universal"
+   },
+   "type": "books",
+   "lang": "es",
+   "dest": "Libros/Historia",
+   "atomic": false,
+   "version": 1
+  },
+  "placeholder-atlas": {
+   "title": {
+    "en": "Offline Atlas"
+   },
+   "type": "data",
+   "lang": "en",
+   "dest": "Data/Atlas",
+   "atomic": true,
+   "version": 1
+  },
+  "placeholder-audio": {
+   "title": {
+    "en": "Talks"
+   },
+   "type": "audio",
+   "lang": "en",
+   "dest": "Audio/Talks",
+   "atomic": false,
+   "version": 1
+  },
+  "placeholder-video-480p": {
+   "title": {
+    "en": "Intro videos (480p)"
+   },
+   "type": "video",
+   "lang": "en",
+   "dest": "Video/480p",
+   "atomic": false,
+   "version": 1
+  },
+  "placeholder-system": {
+   "title": {
+    "en": "System"
+   },
+   "type": "books",
+   "lang": "en",
+   "dest": "System",
+   "atomic": false,
+   "version": 1
+  }
+ }
+}

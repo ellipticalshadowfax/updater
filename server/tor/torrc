@@ -1,0 +1,69 @@
+## torrc for the publisher Pi: v3 onion service in front of nginx (127.0.0.1:8080).
+## Install as /etc/tor/torrc (Debian/Raspberry Pi OS package "tor", runs as user debian-tor).
+## ASSUMPTION: Debian-style paths. See docs/operator-runbook.md for how to apply and test.
+##
+## Goals: static files only, client authorization, outbound-only, NO LOGS, no identifiers.
+
+## ---- Role: client + onion service only. Not a relay, not an exit, no local proxy. ----
+SocksPort 0
+ControlPort 0
+ORPort 0
+DirPort 0
+DNSPort 0
+# HiddenServiceNonAnonymousMode / HiddenServiceSingleHopMode: NEVER enable. They would
+# expose the Pi's real IP to the network (single-hop mode is the opposite of what we want).
+
+## ---- Logging: nothing is written anywhere ----
+## Tor's package defaults file may add its own Log line; the systemd drop-in in
+## server/systemd/tor.service.d/ sends stdout/stderr to /dev/null as well. Verify, see runbook.
+Log err file /dev/null
+SafeLogging 1
+## no stats, no extra-info, nothing that could report usage
+DisableDebuggerAttachment 1
+AvoidDiskWrites 1
+
+## ---- State ----
+DataDirectory /var/lib/tor
+
+## ---- The onion service ----
+HiddenServiceDir /var/lib/tor/library_hs/
+HiddenServiceVersion 3
+HiddenServicePort 80 127.0.0.1:8080
+## Tor requires this dir to be 0700 owned by debian-tor (the package creates it correctly).
+## Contents after first start:
+##   hostname                   the .onion address (needed by the launcher/manifest tooling)
+##   hs_ed25519_secret_key      THE ONION IDENTITY. Back it up OFFLINE (runbook section 7). Never email it.
+##   hs_ed25519_public_key
+##   authorized_clients/        one <name>.auth file per BATCH (client authorization, see below)
+##
+## Optional abuse limits (cheap, no identifiers): keep the service from being used to hammer the Pi.
+HiddenServiceMaxStreams 64
+HiddenServiceMaxStreamsCloseCircuit 1
+## Optional proof-of-work DoS defense (Tor 0.4.8+; ignored if unsupported):
+# HiddenServicePoWDefensesEnabled 1
+
+## ---- Client authorization (v3 "descriptor" auth) ----
+## There is NO torrc line for it on the service side. Presence of ANY *.auth file in
+##   /var/lib/tor/library_hs/authorized_clients/
+## turns authorization on: clients without a matching key cannot even fetch the descriptor.
+## One file per batch of drives, file content is a single line (public key only):
+##   descriptor:x25519:<BASE32-PUBLIC-KEY>
+## Generate pairs with server/scripts/gen-client-auth.sh (on the signing machine, NOT on the Pi).
+## After adding/removing files:  sudo systemctl reload tor   (SIGHUP; no downtime)
+##
+## CLIENT side (what the launcher writes, for reference; not used on the Pi):
+##   ClientOnionAuthDir <drive>\tor\onion_auth
+##   file <drive>\tor\onion_auth\library.auth_private containing one line:
+##   <56-char-onion-address-without-.onion>:descriptor:x25519:<BASE32-PRIVATE-KEY>
+## The client private key is only in the batch's launcher bundle and in the offline key vault.
+
+## ---- Outbound path ----
+## Plain Tor guards (no bridges needed on a normal home/VLAN link). If the Pi's ISP blocks Tor,
+## uncomment and add PUBLIC bridges only (do not self-host a bridge on this machine):
+# UseBridges 1
+# ClientTransportPlugin obfs4 exec /usr/bin/obfs4proxy
+# Bridge obfs4 <paste a public bridge line here>
+## If you do this the firewall needs to allow the bridge IP:port (firewall/nftables.conf notes).
+
+## ---- Time ----
+## Tor needs a correct clock. Use the NTP source allowed in the firewall (runbook section 4).
