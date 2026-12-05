@@ -7,3 +7,21 @@ __pycache__/
 # Operator-private material: your real specs, trust files, delegations, drafts, release outputs, OS images
 /release/
 /local/
+
+# Private working material (never commit)
+/plans/
+/notes/
+/scratch/
+/PLAN.md
+/DECISIONS.md
+/REFERENCES.md
+/.pii-terms
+.env
+.env.*
+*.pem
+id_rsa*
+id_ed25519*
+hs_ed25519_secret_key
+hs_ed25519_public_key
+hostname
+*.local.md

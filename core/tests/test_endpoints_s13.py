@@ -134,7 +134,7 @@ class Verify(unittest.TestCase):
     def test_clearnet_hosts_must_be_plain_host_names(self):
         for h in ("user@" + MIRROR, "user:pw@" + MIRROR, MIRROR + ":443", MIRROR + "/x", MIRROR + "?a=1", "mir ror.example.org",
                   MIRROR + " ", "mirror.example.org\n", "mirror\x00.example.org", "mirror\x1b.example.org", "MIRROR.example.org",
-                  "mirror", "127.0.0.1", "10.0.0.5", "[::1]", "-a.example.org", "a-.example.org", ".example.org",
+                  "mirror", "127.0.0.1", "10.0.0.5", "[::1]", "-a.example.org", "a-.example.org", ".example.org",  # pii-ok: rejected-input fixture
                   "example..org", "a" * 64 + ".example.org", ("a." * 130) + "org", "m\u00fcller.example.org",
                   "x" * 56 + ".onion", "", 5, None):
             for kind in ("clearnet-via-tor", "clearnet-direct"):
