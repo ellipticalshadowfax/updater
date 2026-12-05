@@ -4,7 +4,7 @@ Inputs: the verified target manifest, local state, a pack-store lookup, and the 
 Outputs a Plan of stage copies, zero-cost moves, retirements to _Removed/, and the new `have` map.
 """
 from . import paths
-from .manifest import TYPES
+from .manifest import TYPES, valid_supersedes
 from .state import live_entries
 
 
@@ -22,6 +22,7 @@ class Plan(object):
         self.refused = []          # paths whose new edition the user declined: the old edition stays managed
         self.kept = []             # (path, size): on the drive, no longer in the manifest, kept (default)
         self.deleted = []          # (path, size): dropped by the manifest and ticked for deletion, goes to _Removed/
+        self.replaced = []         # (old, by, size): an old edition retired because its replacement is on the drive
 
     @property
     def need_bytes(self):
@@ -89,6 +90,13 @@ def make_plan(lib, man, st, find, removed, keep_old=False, wanted=None, accept_u
         return r
 
     delete_removed = set(delete_removed)
+    # supersedes entries whose old copy is on the drive at the exact edition: {by: [entry]}; they decide whether `by`
+    # counts as an update (accept_updates) and which old copies retire once `by` is on the drive.
+    replacing = {}
+    for sup in valid_supersedes(man):
+        ent = live.get(sup["old"])
+        if sup["old"] not in target and ent is not None and ent[0] == sup["h"]:
+            replacing.setdefault(sup["by"], []).append(sup)
     frozen = set()                                          # atomic collections with a refused update
     if accept_updates is not None:
         for e in files:
@@ -133,10 +141,13 @@ def make_plan(lib, man, st, find, removed, keep_old=False, wanted=None, accept_u
             plan.new_have[p] = list(live[p])                # declined: the old edition stays
             plan.refused.append(p)
             continue
+        if p in replacing and p not in live and accept_updates is not None and p not in accept_updates:
+            plan.refused.append(p)                          # declined replacement: not fetched, the old copy stays
+            continue
         olds = [q for q in by_hash.get(e["h"], []) if q != p]
         mover = next((q for q in olds if q not in target and q not in claimed
                       and old[q][2] not in deferred), None)
-        explicit = accept_updates is not None and p in accept_updates and is_update
+        explicit = accept_updates is not None and p in accept_updates and (is_update or p in replacing)
         if wanted is not None and p not in wanted and mover is None and not explicit:
             if p in live:                                   # not ticked: whatever is here stays as it is
                 plan.new_have[p] = list(live[p])
@@ -165,6 +176,20 @@ def make_plan(lib, man, st, find, removed, keep_old=False, wanted=None, accept_u
         if is_update:
             plan.updated.append((p, live[p][1], e["size"]))
 
+    # An old edition retires once its replacement is on the drive at the manifest hash (staged, moved or already in
+    # place). A replacement still to be fetched, declined, unwanted, tombstoned or deferred is not in new_have with
+    # that hash, so the old copy stays and a later plan applies the entry.
+    retired = set()
+    for by in sorted(replacing):
+        have = plan.new_have.get(by)
+        if have is None or have[0] != target[by]["h"]:
+            continue
+        for sup in replacing[by]:
+            if sup["old"] not in claimed:                  # a hash move already took this file
+                retired.add(sup["old"])
+                plan.retire.append((sup["old"], live[sup["old"]][1]))
+                plan.replaced.append((sup["old"], by, live[sup["old"]][1]))
+
     # Files the manifest no longer lists are kept unless the user ticked them for deletion; one that sits
     # where a new file or folder must go is the only exception (it still goes to _Removed/, nothing is lost).
     touched = [t.lower() for t in plan.touched_targets()]
@@ -174,6 +199,8 @@ def make_plan(lib, man, st, find, removed, keep_old=False, wanted=None, accept_u
         return any(t == q or t.startswith(q + "/") or q.startswith(t + "/") for t in touched)
 
     for q in sorted(live):
+        if q in retired:
+            continue                                        # already retired as a replaced file, even if ticked too
         if live[q][2] in deferred or live[q][2] in frozen:
             plan.new_have[q] = list(live[q])
         elif q not in target and q not in claimed:
@@ -187,6 +214,7 @@ def make_plan(lib, man, st, find, removed, keep_old=False, wanted=None, accept_u
                 plan.kept.append((q, live[q][1]))
     plan.retire.sort()
     plan.deleted.sort()
+    plan.replaced.sort()
     plan.kept.sort()
     plan.updated.sort()
     plan.refused.sort()

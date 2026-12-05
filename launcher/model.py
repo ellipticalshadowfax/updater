@@ -9,7 +9,8 @@ import threading
 import time
 
 from . import _libsync  # noqa: F401
-from libsync import check, fill, importer, keys, library, request, state
+from libsync import check, fill, importer, keys, library, paths, request, state
+from libsync.report import REPORT_NAME
 from libsync import selection as selmod
 from libsync import notices as notices_core
 from libsync.errors import LibsyncError
@@ -163,7 +164,9 @@ class PreviewView(object):
 
 
 class ImportView(object):
-    def __init__(self, r, t, partial=False):
+    def __init__(self, r, t, partial=False, lib=None):
+        """lib: the library folder, so the change report (_Removed/WHAT CHANGED.txt) can be found; report_path is None
+        when there is no lib, this import wrote no report (r.report_written), or the file is gone."""
         self.result, self.partial = r, partial
         L = [t("import.partial" if partial else "import.done")]
         sm0 = getattr(r, "summary", None)
@@ -179,10 +182,17 @@ class ImportView(object):
         self.summary = sm
         self.moved = list(sm.moved) if sm is not None else []
         if sm is not None:
-            for n, key in ((len(sm.updated), "import.done.updated"), (len(sm.refused), "import.done.refused"),
-                           (len(sm.kept), "import.done.kept"), (len(sm.deleted), "import.done.deleted")):
+            for n, key in ((len(sm.replaced), "import.done.replaced"), (len(sm.updated), "import.done.updated"),
+                           (len(sm.refused), "import.done.refused"), (len(sm.kept), "import.done.kept"),
+                           (len(sm.deleted), "import.done.deleted")):
                 if n:
                     L.append(t(key, n=n))
+        self.report_path = None
+        if lib and getattr(r, "report_written", False):      # only when this import wrote a section
+            path = os.path.join(lib, paths.REMOVED, REPORT_NAME)
+            if os.path.isfile(path):
+                self.report_path = path
+                L.append(t("report.where"))
         if not r.adopted_manifest:
             L.append(t("import.done.older"))
         self.lines = L
@@ -329,7 +339,7 @@ class Launcher(object):
             return ImportView(importer.import_pack(self.config.library, pack_dir, self.anchors(),
                                                    progress=self._reporter(progress),
                                                    accept_updates=accept_updates, delete_removed=delete_removed or (),
-                                                   **self._kw()), self.t)
+                                                   lang=self.lang, **self._kw()), self.t, lib=self.config.library)
         return self._guard(go)
 
     # -- the change screens: updates, removed, moved ----------------------------------
@@ -368,6 +378,14 @@ class Launcher(object):
         """The read-only list behind 'Show what moved' for an ImportView (what the finished update moved)."""
         items = [{"path": m["dst"], "src": m["src"], "size": 0} for m in view.moved]
         return ChangeList("moved", items, self.t)
+
+    def report_text(self, path):
+        """The change report's text for its window; '' when it cannot be read (the window is then empty)."""
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                return f.read()
+        except OSError:
+            return ""
 
     # -- help -------------------------------------------------------------------------------
     HELP_TOPICS = ("update", "chooser", "changes", "check", "privacy", "program")
@@ -579,13 +597,15 @@ class Launcher(object):
                     got = salvage(e, rep) if salvage else None
                     if got is None:
                         raise
-                    return ImportView(got, self.t, partial=True)       # failed stays True: keep for resume
+                    # failed stays True: keep for resume
+                    return ImportView(got, self.t, partial=True, lib=self.config.library)
                 if cancel is not None and cancel():                # last chance to stop before anything is imported
                     raise Cancelled()
                 out = ImportView(importer.import_pack(self.config.library, plan.pack_dir, self.anchors(),
                                                       progress=rep, consume=self._fetcher_flag("consume"),
                                                       selection=selection, accept_updates=accept_updates,
-                                                      delete_removed=delete_removed or (), **self._kw()), self.t)
+                                                      delete_removed=delete_removed or (), lang=self.lang,
+                                                      **self._kw()), self.t, lib=self.config.library)
                 failed = False
                 return out
             finally:

@@ -3,7 +3,7 @@ import os
 import shutil
 import unittest
 
-from tests.helpers import Env, HIST, ATLAS, ROME, GREECE, WW2, ATLAS1, ATLAS2, content_files, read, snapshot, write
+from tests.helpers import Env, HIST, ATLAS, ROME, GREECE, WW2, ATLAS1, ATLAS2, content_files, nothing_retired, read, snapshot, write
 from libsync import changes as changesmod, faults, importer, library, selection, state
 
 COLDWAR = "Books/History/modern/coldwar.txt"
@@ -167,7 +167,7 @@ class Moves(Base):
         self.assertEqual(res.summary.counts()["moved"], 1)
         self.assertTrue(os.path.isfile(p(self.lib, ROME2)))
         self.assertFalse(os.path.exists(p(self.lib, ROME)))
-        self.assertFalse(os.path.exists(p(self.lib, "_Removed")))
+        self.assertTrue(nothing_retired(self.lib))
         self.assertEqual(res.summary.kept, [])
 
     def test_updated_file_and_renamed_folder_in_one_release(self):
@@ -209,7 +209,7 @@ class ServerRemoved(Base):
         self.assertEqual(read(p(self.lib, GREECE)), data)
         self.assertIn(GREECE, self.have())                                           # recorded, managed
         self.assertEqual((res.retired, [k["path"] for k in res.summary.kept]), (0, [GREECE]))
-        self.assertFalse(os.path.exists(p(self.lib, "_Removed")))
+        self.assertTrue(nothing_retired(self.lib))
         self.assertEqual([k["path"] for k in changesmod.kept_files(self.lib)], [GREECE])
         # next release: not listed again as removed, not new, nothing fetched
         write(os.path.join(self.hist, "modern", "coldwar.txt"), "cold war")

@@ -3,7 +3,7 @@ import os
 import shutil
 import stat
 
-from . import changes as changesmod, commit, library, manifest, notices, paths, plan as planmod, selection as selmod, state
+from . import changes as changesmod, commit, library, manifest, notices, paths, plan as planmod, report, selection as selmod, state
 from .errors import InsufficientSpace, LibsyncError
 from .util import sha256_file
 
@@ -48,9 +48,11 @@ class Store(object):
 class ImportResult(object):
     def __init__(self, plan, adopted, version, damaged):
         self.added, self.moved, self.retired = len(plan.stage), len(plan.moves), len(plan.retire)
+        self.replaced = len(plan.replaced)         # old editions retired for their successor (included in `retired`)
         self.missing, self.skipped_removed = list(plan.missing), plan.skipped_removed
         self.deferred, self.damaged = list(plan.deferred), list(damaged)
         self.adopted_manifest, self.version = adopted, version
+        self.report_written = False                # True when this import wrote a section of _Removed/WHAT CHANGED.txt
         self.summary = changesmod.Summary(plan)   # moved / updated / refused / kept / deleted, with lists
 
 
@@ -168,7 +170,7 @@ def preview_pack(lib, pack, anchors, now=None, free_bytes=None, reserve=DEFAULT_
 
 
 def import_pack(lib, pack, anchors, now=None, free_bytes=None, reserve=DEFAULT_RESERVE, consume=False,
-                progress=None, keep_old=False, selection=None, accept_updates=None, delete_removed=()):
+                progress=None, keep_old=False, selection=None, accept_updates=None, delete_removed=(), lang="en"):
     """Consume=True: the pack is a throwaway (an online download): its files are hard-linked into the
     library instead of copied, so no second copy is needed. The caller deletes the pack afterwards.
     Never use it on a USB or friend pack that the user keeps.
@@ -181,6 +183,8 @@ def import_pack(lib, pack, anchors, now=None, free_bytes=None, reserve=DEFAULT_R
     other changed file, recorded and managed. In an atomic collection a refused update keeps the whole collection.
     delete_removed: paths on the drive that the manifest no longer lists and that move to _Removed/ (recoverable
     by hand); default none: every such file stays, recorded as kept. Moves (same content, new path) are always applied.
+    lang: "en" or "es", the language of the report this import leaves in _Removed/WHAT CHANGED.txt (see report.py;
+    best effort, written only when something was replaced, moved or kept, and never fails the import).
     The ImportResult carries `.summary` (changes.Summary) with the lists.
 
     selection: a selection.Selection to import for and record in state.json together with the import (the chooser's
@@ -217,8 +221,12 @@ def import_pack(lib, pack, anchors, now=None, free_bytes=None, reserve=DEFAULT_R
         meta += [("manifest.json", v.man_bytes), ("manifest.json.sig", v.man_sig),
                  ("delegation.json", v.deleg_bytes), ("delegation.json.sig", v.deleg_sig)]
     meta.append(("state.json", state.state_bytes(new_state)))
+    listed = report.listed_paths(lib)                  # before the commit replaces the manifest in force
     commit.execute(lib, plan, meta, link=link, progress=progress)
-    return ImportResult(plan, adopted, new_state["version"], store.damaged)
+    result = ImportResult(plan, adopted, new_state["version"], store.damaged)
+    result.report_written = bool(report.write_report(lib, report.News(result.summary, listed),
+                                                     v.man if adopted else {}, lang, now))  # best effort
+    return result
 
 
 def changes(lib, pack, anchors, now=None, selection=None, find_store=True):

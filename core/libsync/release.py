@@ -193,12 +193,13 @@ def _check_blocks(pack_dir, man):
 
 
 def release(spec, source, signing_key, delegation, anchors, out_dir, now=None, warn_days=30,
-            min_serial=0, forbid=(), scan_defaults=True, push=None):
+            min_serial=0, forbid=(), scan_defaults=True, push=None, supersedes=None, notes=None, prev_pack=None):
     """Build into out_dir, verify like a client would, check expiry and leaks, then call push(out_dir)."""
     if os.path.exists(out_dir) and os.listdir(out_dir):
         raise LibsyncError("The output folder is not empty: %s. Use a new, empty folder." % out_dir)
     # Fail early on the delegation: same checks a client makes (signature chain, serial, expiry).
-    build.build_pack(spec, source, signing_key, delegation, out_dir)
+    build.build_pack(spec, source, signing_key, delegation, out_dir, supersedes=supersedes, notes=notes,
+                     prev_pack=prev_pack)
     v = manifest.load_verified(out_dir, anchors, now=now, min_serial=min_serial)
     _check_store(out_dir, v.man)
     _check_blocks(out_dir, v.man)

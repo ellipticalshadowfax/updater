@@ -40,7 +40,7 @@ LS="$PY -m libsync"        # or: cd $REPO/core && $PY -m libsync ...
 Code rule: keep all source Python 3.8-compatible (no `match`, no `X | Y` types, no 3.9+ stdlib calls), since the py38
 build and the real-Tor 3.8 run exist to catch exactly that.
 
-`$LS --help` lists the subcommands: `keygen trust delegate build amend adopt release endpoints launcher-release notice
+`$LS --help` lists the subcommands: `keygen trust delegate build amend adopt pairs release endpoints launcher-release notice
 preview import request fill remove remove-collection restore status check repair`. `$LS <sub> --help` shows each one's
 flags; use it before copying any command from a document.
 

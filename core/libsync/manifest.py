@@ -14,6 +14,9 @@ TYPES = ("books", "data", "audio", "video")          # default fill priority, hi
 PACK_FILES = ("manifest.json", "manifest.json.sig", "delegation.json", "delegation.json.sig")
 COLLECTION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
+MAX_SUPERSEDES = 20000
+MAX_NOTE_CHARS = 2000
+
 Verified = namedtuple("Verified", "man man_bytes man_sig deleg deleg_bytes deleg_sig")
 
 
@@ -74,6 +77,87 @@ def valid_links(files, strict=None):
     return out
 
 
+def valid_supersedes(man, strict=None):
+    """Optional top-level `supersedes`: [{old, h, by}], each naming an old file (exact edition `h`) that the listed file
+    `by` replaces. Returns the entries that hold: old is a valid path, is not listed in files (also compared
+    case-insensitively, the drive may be NTFS), is unique across entries; h is 64 lowercase hex; by is listed in files.
+    Unknown keys inside an entry are ignored. strict=None skips bad entries; strict=<error class> raises it with a
+    sentence that names the path."""
+    raw = man.get("supersedes")
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        if strict is not None:
+            raise strict("The replacement list (supersedes) is malformed")
+        return []
+    if len(raw) > MAX_SUPERSEDES:
+        if strict is not None:
+            raise strict("The replacement list has more than %d entries" % MAX_SUPERSEDES)
+        return []
+    files = man.get("files")
+    listed = set(e["path"] for e in files if isinstance(e, dict) and isinstance(e.get("path"), str)) \
+        if isinstance(files, list) else set()
+    folded = set(p.casefold() for p in listed)
+    seen, seen_fold, out = set(), set(), []
+    for e in raw:
+        old = e.get("old") if isinstance(e, dict) else None
+        name = old if isinstance(old, str) else "(an entry)"
+        why = None
+        if not isinstance(e, dict):
+            why = "is malformed"
+        elif not isinstance(old, str):
+            why = "has a bad old path"
+        else:
+            try:
+                validate_rel(old)
+            except Exception:
+                why = "is not a valid path"
+            else:
+                if old in listed:
+                    why = "is still listed in the update"
+                elif old.casefold() in folded:
+                    why = "differs only by letter case from a listed file"
+                elif old in seen or old.casefold() in seen_fold:
+                    why = "is replaced twice"
+                elif not (isinstance(e.get("h"), str) and len(e["h"]) == 64 and HEX64.match(e["h"])):
+                    why = "has a bad hash"
+                elif not (isinstance(e.get("by"), str) and e["by"] in listed):
+                    why = "is replaced by a file that is not listed"
+        if why is None:
+            seen.add(old)
+            seen_fold.add(old.casefold())
+            out.append({"old": old, "h": e["h"], "by": e["by"]})
+        elif strict is not None:
+            raise strict("The replacement entry for %s %s" % (name, why))
+    return out
+
+
+def valid_notes(man, strict=None):
+    """Optional top-level `notes`: {language: text}. Returns the pairs that hold: a non-empty language key and a
+    non-empty string of at most MAX_NOTE_CHARS characters. strict=None skips bad ones; strict=<error class> raises."""
+    raw = man.get("notes")
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        if strict is not None:
+            raise strict("The update notes are malformed")
+        return {}
+    out = {}
+    for lang, text in raw.items():
+        if not (isinstance(lang, str) and lang):
+            why = "has an empty language name"
+        elif not isinstance(text, str) or not text:
+            why = "is not text"
+        elif len(text) > MAX_NOTE_CHARS:
+            why = "is longer than %d characters" % MAX_NOTE_CHARS
+        else:
+            out[lang] = text
+            continue
+        if strict is not None:
+            raise strict("The update note for %r %s" % (lang, why))
+    return out
+
+
 def parse_manifest(data):
     try:
         man = json.loads(data.decode("utf-8"))
@@ -124,6 +208,12 @@ def parse_manifest(data):
     for e in files:
         if "with" in e and e["path"] not in ok:
             del e["with"]
+    for key, good in (("supersedes", valid_supersedes(man)), ("notes", valid_notes(man))):
+        if good:
+            if key in man:
+                man[key] = good
+        else:
+            man.pop(key, None)
     return man
 
 

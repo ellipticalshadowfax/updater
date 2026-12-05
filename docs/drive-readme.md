@@ -76,11 +76,13 @@ Unticking never deletes anything. To remove things from the drive, use My librar
 
 Before downloading, the program may show up to two lists. Afterwards it may show a third.
 
-- New editions: files you have, where the publisher now has a different edition. They start ticked. Ticked files are replaced by the new edition. Unticked files keep the edition you have.
+- New editions: files you have, where the publisher now has a different edition. They start ticked. Ticked files are replaced by the new edition. Unticked files keep the edition you have. A new edition whose row says "Replaces" and names an older file takes the place of that file, which has the same contents: when it is ticked, the older file is moved to the _Removed folder and the new one is put in its place. Unticked, the older file stays and nothing is downloaded for the new one.
 - No longer offered: files on your drive that the publisher stopped listing. They start unticked, and all of them stay. Tick a file only if you want it deleted. After you confirm, ticked files are moved to the _Removed folder on this drive. They are not erased.
 - Moved: files already on your drive that got new places in the library. They are moved by themselves and nothing is downloaded for them. When it is done, the program tells you how many moved and can show the list.
 
 Each list has a search box and the buttons Tick all and Untick all. When you have searched, the buttons apply to the files found.
+
+When an update replaces, moves or keeps files, it writes a report. Open it with the button Open the report on the All done screen. The report is the file WHAT CHANGED.txt in the _Removed folder, with the newest update at the top. You may delete the _Removed folder by hand to free space; nothing else needs it.
 
 ## Check my drive
 
@@ -228,11 +230,13 @@ Desmarcar nunca borra nada. Para quitar cosas del disco, use Mi biblioteca.
 
 Antes de descargar, el programa puede mostrar hasta dos listas. Después puede mostrar una tercera.
 
-- Ediciones nuevas: archivos que usted tiene y de los que el editor ahora tiene otra edición. Empiezan marcados. Los marcados se reemplazan por la edición nueva. Los desmarcados conservan la edición que tiene.
+- Ediciones nuevas: archivos que usted tiene y de los que el editor ahora tiene otra edición. Empiezan marcados. Los marcados se reemplazan por la edición nueva. Los desmarcados conservan la edición que tiene. Una edición nueva cuya fila dice «Reemplaza a» y nombra un archivo anterior ocupa el lugar de ese archivo, que tiene el mismo contenido: si queda marcada, el archivo anterior se mueve a la carpeta _Removed y la nueva queda en su lugar. Desmarcada, el archivo anterior se queda y no se descarga nada para la nueva.
 - Ya no se ofrecen: archivos de su disco que el editor dejó de listar. Empiezan sin marcar y todos se quedan. Marque un archivo solo si quiere quitarlo. Cuando usted confirme, los marcados pasan a la carpeta _Removed de este disco. No se borran.
 - Movidos: archivos que ya estaban en su disco y recibieron otro lugar en la biblioteca. Se mueven solos y no se descarga nada para ellos. Al terminar, el programa le dice cuántos se movieron y puede mostrar la lista.
 
 Cada lista tiene un cuadro de búsqueda y los botones Marcar todo y Desmarcar todo. Si ha buscado, los botones se aplican a los archivos encontrados.
+
+Cuando una actualización reemplaza, mueve o conserva archivos, escribe un informe. Ábralo con el botón Ver el informe en la pantalla Listo. El informe es el archivo WHAT CHANGED.txt de la carpeta _Removed, con la actualización más reciente arriba. Puede borrar la carpeta _Removed a mano para liberar espacio; nada más la necesita.
 
 ## Revisar mi disco
 

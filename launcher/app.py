@@ -305,10 +305,39 @@ class App(object):
         buttons = [(self.t("common.ok"), "ok")]
         if view.moved:                                         # moves were applied by themselves; show them after
             buttons.insert(0, (self.t("changes.moved.show"), "moved"))
-        while self.message(view.lines, "warn" if view.partial else "ok", buttons=buttons) == "moved":
-            ChangeWindow(self, self.m.moved_list(view)).run()
+        if view.report_path:                                   # the change report this update wrote, in _Removed/
+            buttons.insert(0, (self.t("report.show"), "report"))
+        while True:
+            choice = self.message(view.lines, "warn" if view.partial else "ok", buttons=buttons)
+            if choice == "moved":
+                ChangeWindow(self, self.m.moved_list(view)).run()
+            elif choice == "report":
+                self.show_report(view.report_path)
+            else:
+                break
         self.build_home()
         self.show_notice(self.m.pending_notice())
+
+    def show_report(self, path):
+        """The change report (_Removed/WHAT CHANGED.txt) in a read-only window; waits until it is closed. Text only:
+        nothing is opened outside the program."""
+        win = tk.Toplevel(self.root)
+        win.title(self.t("report.show"))
+        win.geometry("760x560")
+        win.minsize(520, 360)
+        win.transient(self.root)
+        win.bind("<Escape>", lambda e: win.destroy())
+        body = ttk.Frame(win, padding=12)
+        body.pack(fill="both", expand=True)
+        text = tk.Text(body, wrap="word", font=SMALL, padx=10, pady=6, borderwidth=0)
+        sb = ttk.Scrollbar(body, command=text.yview)
+        text.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        text.pack(side="left", fill="both", expand=True)
+        text.insert("1.0", self.m.report_text(path))
+        text.config(state="disabled")
+        ttk.Button(win, text=self.t("common.close"), command=win.destroy).pack(pady=(0, 10))
+        self.root.wait_window(win)
 
     # ---- the change screens: Updates, Removed; the Moved list comes after the apply --------------
     def ask_changes(self, cs, pack, selection, online, free_then=None):

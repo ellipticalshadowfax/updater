@@ -28,6 +28,7 @@ detailed reference for each area.
 | `plan` / `commit` / `importer` | reconcile; crash-safe journaled commit; import, preview, `recover`, `changes` |
 | `selection` | what the drive wants (`wanted`, `wanted_known`); statuses, defaults, `freeze_current` |
 | `changes` | `Changes` lists (new/updated/moved/removed) and the apply `Summary`; `kept_files` |
+| `supersedes` / `pairs` / `report` | publisher pair files and notes (`read_pairs`, `build_entries`); the `pairs` suggestion helper; the drive's `_Removed/WHAT CHANGED.txt` |
 | `adopt` | record files already on a drive as installed |
 | `library` | user removal (tombstones), restore, status |
 | `check` | "Check my drive": quick / sample / full / resume verify, and repair; `check-state.json` |
@@ -72,9 +73,10 @@ and `launcher-release verify --folder` (folder differs) also return 1. Keys are 
 
 | Command | Flags | What it does |
 |---|---|---|
-| `build` | `--spec F --source DIR --key F --delegation F --out DIR [--manifest-only] [--workers N=1] [--known-hashes F] [--progress]` | Spec + source -> signed pack (`manifest.json`, `.sig`, `delegation.json`, `.sig`, `store/`, optional `blocks/`). `--known-hashes` is a file of `<sha256>  <manifest path>` lines computed elsewhere |
-| `amend` | `--pack DIR --add JSON --source DIR --key F --trust F --out DIR [--now UNIX]` | Adds collections/files to a verified pack and re-signs (version + 1, delegation kept). Output holds only the new files (a delta). Nothing is changed or removed. `--add` is a JSON file: `{"collections": {id: {...}}, "files": [{"col", "path", "from", "prio"?}]}` |
-| `release` | `--spec F --source DIR --key F --delegation F --trust F --out DIR [--warn-days N=30] [--min-serial N] [--now UNIX] [--forbid NAME]... [--push] [--local-dest DIR] [--dry-run] [--push-script F]` | Build, verify with client code, check key expiry, scan for the publisher's names, optionally push via `server/scripts/push.sh` (`--local-dest` pushes into a local folder; `--dry-run` passes `-n`). Without `--push`/`--local-dest` it only builds and verifies |
+| `build` | `--spec F --source DIR --key F --delegation F --out DIR [--manifest-only] [--workers N=1] [--known-hashes F] [--progress]` | Spec + source -> signed pack (`manifest.json`, `.sig`, `delegation.json`, `.sig`, `store/`, optional `blocks/`). `--known-hashes` is a file of `<sha256>  <manifest path>` lines computed elsewhere. Optional `[--supersedes F --prev-pack DIR] [--notes F]`: see "Supersedes and notes" |
+| `amend` | `--pack DIR --add JSON --source DIR --key F --trust F --out DIR [--now UNIX]` | Adds collections/files to a verified pack and re-signs (version + 1, delegation kept; `supersedes` and `notes` are carried over unchanged). Output holds only the new files (a delta). Nothing is changed or removed. `--add` is a JSON file: `{"collections": {id: {...}}, "files": [{"col", "path", "from", "prio"?}]}` |
+| `release` | `--spec F --source DIR --key F --delegation F --trust F --out DIR [--warn-days N=30] [--min-serial N] [--now UNIX] [--forbid NAME]... [--push] [--local-dest DIR] [--dry-run] [--push-script F] [--supersedes F --prev-pack DIR] [--notes F]` | Build, verify with client code, check key expiry, scan for the publisher's names, optionally push via `server/scripts/push.sh` (`--local-dest` pushes into a local folder; `--dry-run` passes `-n`). Without `--push`/`--local-dest` it only builds and verifies |
+| `pairs` | `--prev-pack DIR --next-pack DIR --out CSV [--moves F]` | Offline helper for a reorganization: compares two (possibly manifest-only) packs and proposes which old file each new file replaces. Writes `CSV` (`old,new,confidence,reason`) and `pairs-unmatched.txt` beside it; a person edits the CSV and passes it to `--supersedes`. Nothing is applied automatically. `--moves` rows (`old,new`, CSV or JSON) win over the name guess |
 | `endpoints` | `--draft F --root-key F --trust F --serial N --out DIR [--days D=180] [--expires UNIX] [--forbid NAME]...` | Builds and root-signs `endpoints.json` + `.sig` (see "Endpoints") |
 | `launcher-release {issue,verify}` | `--trust F`; issue: `--root-key --folder --version --serial --out [--days D=180 / --expires]`; verify: `--release F --sig F [--folder DIR] [--now] [--min-serial]`; both: `[--forbid NAME]...` | `issue` lists a launcher folder and root-signs it; `verify` checks a release as a client would and, with `--folder`, says whether that folder matches |
 | `notice` | `--out DIR [--id ID] [--date YYYY-MM-DD] [--expires YYYY-MM-DD] [--title-en] [--text-en] [--title-es] [--text-es] [--remove ID] [--root-key F] [--trust F] [--forbid NAME]...` | Creates or edits `notices.json`; signs it (`--root-key` and `--trust`) only when a notice holds an address. A new notice needs `--id` and `--date` |
@@ -84,7 +86,7 @@ and `launcher-release verify --folder` (folder differs) also return 1. Keys are 
 | Command | Flags | What it does |
 |---|---|---|
 | `preview` | `--lib DIR --pack DIR --trust F` | Verifies, then reports bytes to add vs free space; exit 1 if it does not fit |
-| `import` | `--lib DIR --pack DIR --trust F [--progress]` | Verified, crash-safe import (recovers an interrupted one first). Prints added / reorganized / retired / missing / skipped |
+| `import` | `--lib DIR --pack DIR --trust F [--progress]` | Verified, crash-safe import (recovers an interrupted one first). Prints `Added N, replaced N, reorganized N, retired N, still missing N, skipped (removed by you) N` (the report it writes is English; the launcher passes its language) |
 | `adopt` | `--lib DIR --pack DIR --trust F [--verify] [--refresh] [--progress]` | Records files already on a drive as installed; see "Describing a drive that already holds its files" |
 | `request` | `--lib DIR --out F [--types T...] [--langs L...] [--collections C...] [--max-gb G=32]` | Writes a friend's request: what is wanted, a size cap and short hash prefixes of what the drive already has (no paths or identifiers) |
 | `fill` | `--lib DIR --request F --out DIR --trust F [--progress] [--yes]` | Donor side: builds a pack for a request from the donor's drive. Without `--yes` it first shows the size and stops (exit 1) if it does not fit. Prints per-collection `complete`/`partial` |
@@ -168,6 +170,7 @@ Output below is from an actual run of these commands (sizes are tiny because the
 - File `F`: `path` (NTFS-safe, `/`-separated, unique), `h` (SHA-256 hex), `size` (int), `prio` (int; lower is fetched and filled first within a
   type; `build` default 100, `_priority.json` overrides per path), `col` (a collection id), optional `with` (sidecar link, see above), optional `bs` + `bh` for files over
   2 MiB (block size and SHA-256 of the block list). `_priority.json` in a source folder is build metadata and never a file entry.
+- Optional top-level `supersedes` and `notes` (advisory like `with`; the parser drops a bad value, never errors): see "Supersedes and notes".
 - Pack folder: `manifest.json`, `manifest.json.sig`, `delegation.json`, `delegation.json.sig`, `store/<sha256>`, optional
   `blocks/<sha256>`. `delegation.json`: `{"format":1, "key":<signing pubkey hex>, "serial":N, "expires":<unix>}` signed by root or backup root.
 
@@ -346,6 +349,22 @@ into a `ChangeSet`; the Updates screen (all ticked) and the Removed screen (none
 `accept_updates` (always a set once the Updates screen was shown) and `delete_removed` to `online_apply` / `run_import`; the Moved list
 is shown from `summary.moved` after the apply. The publisher's System files never appear in the lists: a new edition of one is always
 accepted and one that goes away is always kept.
+
+## Supersedes and notes (renamed or changed files)
+
+When a release renames a file and changes its bytes, the drive sees a new file and an old one it no longer offers, and by default keeps the old one. The publisher can declare the replacement in the signed manifest (format number unchanged):
+
+```json
+{"supersedes": [{"old": "<path>", "h": "<sha256 of the old file>", "by": "<new path>"}],
+ "notes": {"en": "...", "es": "..."}}
+```
+
+- `old` is a valid path not listed in `files`, unique across entries; `h` is the 64-hex hash the drive recorded for it (an exact edition); `by` is listed in `files`. Many `old` may share one `by`. At most 20,000 entries; each note at most 2000 characters, shown in the launcher's language, falling back to `en`. Strict checks (publisher side) name the path; the client parser silently drops a violating entry.
+- Publisher: `build`/`release` take `--supersedes FILE` (JSON `[["old","new"],...]` or CSV `old,new`) with `--prev-pack DIR` (the previous pack gives each old file's hash; `--supersedes` without it is an error) and `--notes FILE` (`{"en": "...", "es": "..."}`). `amend` carries both keys over. Keep the entries for at least the next two releases (a drive that skips a release still needs them; the rule is state-based).
+- Drive: an entry applies in an import when the old path is on the drive at hash `h` and the replacement `by` is on the drive at its manifest hash after that import. Then the old copy moves to `_Removed/` in the same journal as the placement (power cut: both files or neither; no new journal op). It does not apply when the old file differs (edited or another edition), the replacement is declined, unticked, tombstoned, deferred or still missing (the old copy stays; a later plan applies the entry), and an old path also ticked for deletion is retired once. Files with no entry keep the "No longer offered" behaviour. Atomic collections need no special case.
+- `changes`: a replacement that is not yet on the drive appears in `Changes.updated` with `replaces` (old paths) and `old_size`, ticked by default; unticking keeps the old file and downloads nothing. `Summary.replaced` is `[{old, new}]`, `counts()` has `replaced`, and `Summary.retired` excludes replaced and deleted paths. `ImportResult.replaced` is the number replaced (its `retired` still counts every retire op). `Summary.refused` can hold a declined replacement that was never on the drive.
+- Report: after the commit, `report.write_report` puts a dated section on top of `<lib>/_Removed/WHAT CHANGED.txt` (UTF-8, LF, `util.atomic_write`, capped at 200 KB with the oldest sections cut; `_Removed/` is reserved and skipped by `check`). A section holds the publisher's note, `Replaced: old -> new`, `Moved: old -> new` and files newly "no longer offered but kept" (announced once, in the import after the manifest dropped them), plus a line saying `_Removed/` can be deleted by hand. It is written only when something was replaced, moved or newly kept, best effort (a failure never fails the import), not journaled (an import finished by `recover()` leaves no report). `import_pack(..., lang="en")` picks the language (en/es). The launcher's done screen offers "Open the report".
+- `pairs` (above) proposes the pairs: `--moves` rows first, then exact duplicates sharing their kept twin's `by`, then a file-name guess (stem similarity >= 0.85, size ratio 0.5 to 2).
 
 ## The System collection (bridge list)
 

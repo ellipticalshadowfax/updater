@@ -100,7 +100,15 @@ class ChangeList(object):
         if self.kind == "moved":
             return (posixpath.basename(item["path"]), posixpath.dirname(item.get("src", "")) or "/",
                     posixpath.dirname(item["path"]) or "/", "", False)
-        note = t("changes.was", old=t.size(item["old_size"])) if self.kind == "updates" and "old_size" in item else ""
+        if self.kind == "updates" and item.get("replaces"):                   # a new file that takes an old one's place
+            names = []
+            for old in item["replaces"]:
+                if posixpath.basename(old) not in names:
+                    names.append(posixpath.basename(old))
+            note = t("changes.replaces", old=", ".join(names))
+        else:
+            note = (t("changes.was", old=t.size(item["old_size"]))
+                    if self.kind == "updates" and "old_size" in item else "")
         return (item.get("title") or posixpath.basename(item["path"]), posixpath.dirname(item["path"]) or "/",
                 t.size(item.get("size", 0)), note, item["path"] in self.on)
 

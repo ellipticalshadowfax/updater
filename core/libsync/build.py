@@ -4,9 +4,9 @@ import hashlib
 import json
 import os
 
-from . import FORMAT, blocks, keys, paths
+from . import FORMAT, blocks, keys, paths, supersedes as supersedes_mod
 from .errors import InvalidSpec, KeyMismatch
-from .manifest import check_collection, parse_manifest, valid_links
+from .manifest import check_collection, parse_manifest, valid_links, valid_notes, valid_supersedes
 from .util import atomic_write, canonical, copy_file, read_bytes, sha256_file
 
 PRIORITY_FILE = "_priority.json"
@@ -150,7 +150,8 @@ def _collection_root(source_dir, cid, c):
 
 
 def build_pack(spec, source_dir, signing_key_path, delegation_path, out_dir, block_size=blocks.BLOCK_SIZE,
-               store=True, progress=None, workers=1, known_hashes=None, stats=None):
+               store=True, progress=None, workers=1, known_hashes=None, stats=None,
+               supersedes=None, notes=None, prev_pack=None):
     """Block_size: files larger than this get optional block hashes (manifest fields bs, bh; lists in
     blocks/<h>); None publishes the old format without them.
 
@@ -161,6 +162,10 @@ def build_pack(spec, source_dir, signing_key_path, delegation_path, out_dir, blo
     known_hashes {manifest path: sha256} supplies whole-file hashes computed elsewhere (for example on the machine that
     holds the master copy, where reading is fast). Those entries get no block fields (bs, bh), which are optional;
     clients then check the whole file as before. The caller vouches that the hash is of the file being published.
+
+    supersedes [(old path, new path)] with prev_pack (the previous pack's folder) writes the manifest field of that name:
+    each old file's hash comes from the previous manifest. notes {language: text} writes the field `notes`. Bad input is
+    an InvalidSpec that names the path.
 
     stats (a dict, optional) is filled with "sidecars_linked" and "sidecars_unlinked" (files with a sidecar extension).
     Spec keys that stay out of the manifest: "src", "include" and "sidecars" (see link_sidecars; no such key links nothing)."""
@@ -239,7 +244,16 @@ def build_pack(spec, source_dir, signing_key_path, delegation_path, out_dir, blo
         sources[h] = full
     files.sort(key=lambda f: f["path"])
 
-    manifest = canonical({"format": FORMAT, "version": spec["version"], "collections": cols, "files": files})
+    body = {"format": FORMAT, "version": spec["version"], "collections": cols, "files": files}
+    if supersedes:
+        if not prev_pack:
+            raise InvalidSpec("Replacements (supersedes) need the previous pack folder (prev_pack) to read the old hashes from")
+        body["supersedes"] = supersedes_mod.build_entries(supersedes, supersedes_mod.read_prev_manifest(prev_pack), files)
+        valid_supersedes(body, strict=InvalidSpec)
+    if notes:
+        body["notes"] = dict(notes)
+        valid_notes(body, strict=InvalidSpec)
+    manifest = canonical(body)
     valid_links(files, strict=InvalidSpec)         # a sidecar link must hold; refused here, ignored by readers
     if stats is not None:
         stats["sidecars_linked"], stats["sidecars_unlinked"] = totals

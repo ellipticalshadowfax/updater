@@ -17,6 +17,7 @@ import posixpath
 
 from . import plan as planmod, selection as selmod
 from .state import live_entries
+from .manifest import valid_supersedes
 
 
 def _fields(path, col, man):
@@ -52,6 +53,14 @@ def classify(lib, man, st, find=None, removed=None, selection=None, prev_paths=N
     wanted = selmod.wanted_files(man, selection)
     pl = planmod.make_plan(lib, man, st, find, removed, wanted=None)           # moves and deferrals, as an apply would
     moved_dst = dict((m[1], m[0]) for m in pl.moves)
+    # supersedes entries whose old copy is on the drive at the exact edition, is not a target and is not taken by a hash
+    # move: {by: [old paths]}. Such a by is an update of those files (C3), not a new file.
+    replacing = {}
+    sources = set(moved_dst.values())
+    for sup in valid_supersedes(man):
+        ent = live.get(sup["old"])
+        if sup["old"] not in target and sup["old"] not in sources and ent is not None and ent[0] == sup["h"]:
+            replacing.setdefault(sup["by"], []).append(sup["old"])
     new, updated, moved = [], [], []
     for p in sorted(target):
         e = target[p]
@@ -68,12 +77,17 @@ def classify(lib, man, st, find=None, removed=None, selection=None, prev_paths=N
             d = _fields(p, e["col"], man)
             d.update(size=e["size"], src=moved_dst[p], dst=p)
             moved.append(d)
+        elif p in replacing and p in wanted:
+            olds = sorted(replacing[p])
+            d = _fields(p, e["col"], man)
+            d.update(size=e["size"], old_size=sum(live[q][1] for q in olds), replaces=olds,
+                     atomic=bool(man["collections"][e["col"]]["atomic"]))
+            updated.append(d)
         else:
             d = _fields(p, e["col"], man)
             d.update(size=e["size"], wanted=p in wanted, atomic=bool(man["collections"][e["col"]]["atomic"]))
             new.append(d)
     gone = []
-    sources = set(moved_dst.values())
     prev = None if prev_paths is None else set(prev_paths)
     for q in sorted(live):
         if q in target or q in sources or prev is None or q not in prev:
@@ -105,11 +119,16 @@ class Summary(object):
     def __init__(self, plan):
         self.moved = [{"src": s, "dst": d} for s, d, _old in plan.moves]
         self.updated = [{"path": p, "old_size": o, "size": n} for p, o, n in plan.updated]
-        self.refused = list(plan.refused)               # new editions the user declined: the old one stays
+        self.refused = list(plan.refused)               # new editions the user declined (a declined replacement may never
+        #                                                 have been on the drive): the old one stays
         self.kept = [{"path": p, "size": s} for p, s in plan.kept]
         self.deleted = [{"path": p, "size": s} for p, s in plan.deleted]
+        self.replaced = [{"old": o, "new": n} for o, n, _s in plan.replaced]
         # retired for another reason: the content was tombstoned, or the path was in the way of a new file or folder
-        self.retired = [p for p, _s in plan.retire if p not in set(d[0] for d in plan.deleted)]
+        # (not a ticked deletion, not an old edition replaced by its successor: those are counted on their own)
+        counted = set(d[0] for d in plan.deleted) | set(r[0] for r in plan.replaced)
+        self.retired = [p for p, _s in plan.retire if p not in counted]
 
     def counts(self):
-        return dict((k, len(getattr(self, k))) for k in ("moved", "updated", "refused", "kept", "deleted", "retired"))
+        return dict((k, len(getattr(self, k)))
+                    for k in ("moved", "updated", "refused", "kept", "deleted", "retired", "replaced"))

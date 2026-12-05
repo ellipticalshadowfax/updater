@@ -61,7 +61,8 @@ def read(path):
 
 
 def snapshot(root):
-    """{relpath: sha256 | None for directories}, covering everything including .library."""
+    """{relpath: sha256 | None for directories}, covering everything including .library. The update report
+    (_Removed/WHAT CHANGED.txt) is left out: an import that was interrupted and recovered does not write one."""
     out = {}
     for dp, dns, fns in os.walk(root):
         for n in dns:
@@ -69,8 +70,19 @@ def snapshot(root):
             out[os.path.relpath(full, root).replace(os.sep, "/") + "/"] = None
         for n in fns:
             full = os.path.join(dp, n)
-            out[os.path.relpath(full, root).replace(os.sep, "/")] = sha(read(full))
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            if rel == "_Removed/WHAT CHANGED.txt":
+                continue
+            out[rel] = sha(read(full))
+    if "_Removed/" in out and not any(k.startswith("_Removed/") and k != "_Removed/" for k in out):
+        del out["_Removed/"]            # only the report was in it
     return out
+
+
+def nothing_retired(lib):
+    """True when _Removed/ is absent or holds only the update report."""
+    d = os.path.join(lib, "_Removed")
+    return not os.path.isdir(d) or os.listdir(d) == ["WHAT CHANGED.txt"] or not os.listdir(d)
 
 
 def content_files(root):

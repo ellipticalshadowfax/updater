@@ -21,7 +21,7 @@ import os
 
 from . import FORMAT, blocks, keys, paths
 from .errors import InvalidSpec, KeyMismatch
-from .manifest import check_collection, load_verified, parse_manifest
+from .manifest import check_collection, load_verified, parse_manifest, valid_notes, valid_supersedes
 from .util import atomic_write, canonical, copy_file, sha256_file
 
 COLLECTION_KEYS = ("title", "type", "lang", "dest", "atomic", "version", "default")
@@ -111,7 +111,13 @@ def amend_pack(pack_dir, add, source_dir, signing_key_path, out_dir, anchors, no
         cols[cid] = dict(cols[cid], version=cols[cid]["version"] + 1)
 
     files = sorted(man["files"] + entries, key=lambda f: f["path"])
-    data = canonical({"format": FORMAT, "version": man["version"] + 1, "collections": cols, "files": files})
+    body = {"format": FORMAT, "version": man["version"] + 1, "collections": cols, "files": files}
+    for key in ("supersedes", "notes"):               # carried over unchanged (v.man holds only the valid parts)
+        if key in v.man:
+            body[key] = v.man[key]
+    valid_supersedes(body, strict=InvalidSpec)        # amend only adds, but refuse if a by vanished or an old came back
+    valid_notes(body, strict=InvalidSpec)
+    data = canonical(body)
     parse_manifest(data)                      # never publish something clients would refuse (also checks paths)
     sig = sk.sign(data).signature
 

@@ -5,7 +5,7 @@ import os
 import sys
 import time
 
-from . import adopt, amend, build, check, endpoints, fill, importer, keys, launcher_release, library, notices, release, request
+from . import adopt, amend, build, check, endpoints, fill, importer, keys, launcher_release, library, notices, pairs, release, request, supersedes
 from .errors import LibsyncError
 
 
@@ -59,11 +59,20 @@ def cmd_build(a):
                 sys.stderr.flush()
     stats = {}
     man = build.build_pack(spec, a.source, a.key, a.delegation, a.out, store=not a.manifest_only, progress=prog, workers=a.workers,
-                           known_hashes=_read_known_hashes(a.known_hashes) if a.known_hashes else None, stats=stats)
+                           known_hashes=_read_known_hashes(a.known_hashes) if a.known_hashes else None, stats=stats,
+                           **_publisher_fields(a))
     if spec.get("sidecars") or any(isinstance(c, dict) and c.get("sidecars") for c in spec.get("collections", {}).values()):
         print("sidecars: %d linked to a main file, %d left as their own lines" % (stats["sidecars_linked"], stats["sidecars_unlinked"]))
     print("built version %d with %d files%s" % (man["version"], len(man["files"]),
                                                 " (manifest only: no files copied)" if a.manifest_only else ""))
+
+
+def _publisher_fields(a):
+    """The build/release keywords for the manifest fields supersedes and notes, from --supersedes, --prev-pack, --notes."""
+    if a.supersedes and not a.prev_pack:
+        raise LibsyncError("--supersedes needs --prev-pack (the previous pack folder, to read the old hashes from).")
+    return dict(supersedes=supersedes.read_pairs(a.supersedes) if a.supersedes else None,
+                notes=supersedes.read_notes(a.notes) if a.notes else None, prev_pack=a.prev_pack)
 
 
 def _read_known_hashes(path):
@@ -87,6 +96,17 @@ def cmd_amend(a):
     man = amend.amend_pack(a.pack, add, a.source, a.key, a.out, keys.TrustAnchors.load(a.trust), now=a.now)
     print("amended to version %d with %d files; %s holds the new files only (delegation kept)"
           % (man["version"], len(man["files"]), a.out))
+
+
+def cmd_pairs(a):
+    prev = supersedes.read_prev_manifest(a.prev_pack)
+    nxt = supersedes.read_prev_manifest(a.next_pack)
+    moves = supersedes.read_pairs(a.moves) if a.moves else None
+    rows, unmatched_old, unmatched_new = pairs.suggest(prev, nxt, moves)
+    pairs.write_outputs(rows, unmatched_old, unmatched_new, a.out)
+    print("proposed %d pairs; %d old and %d new files have no pair; wrote %s and %s"
+          % (len(rows), len(unmatched_old), len(unmatched_new), a.out,
+             os.path.join(os.path.dirname(a.out) or ".", pairs.UNMATCHED_NAME)))
 
 
 def cmd_adopt(a):
@@ -197,7 +217,7 @@ def cmd_release(a):
         spec = json.loads(f.read().decode("utf-8"))
     r = release.release(spec, a.source, a.key, a.delegation, keys.TrustAnchors.load(a.trust), a.out,
                         now=a.now, warn_days=a.warn_days, min_serial=a.min_serial,
-                        forbid=a.forbid or [], push=_push_runner(a))
+                        forbid=a.forbid or [], push=_push_runner(a), **_publisher_fields(a))
     for w in r.warnings:
         print("WARNING:", w, file=sys.stderr)
     print("released version %d (%d files), delegation serial %d, %d days left%s"
@@ -216,8 +236,8 @@ def cmd_preview(a):
 def cmd_import(a):
     r = importer.import_pack(a.lib, a.pack, keys.TrustAnchors.load(a.trust),
                              progress=_progress_printer(a.progress))
-    print("Added %d, reorganized %d, retired %d, still missing %d, skipped (removed by you) %d"
-          % (r.added, r.moved, r.retired, len(r.missing), r.skipped_removed))
+    print("Added %d, replaced %d, reorganized %d, retired %d, still missing %d, skipped (removed by you) %d"
+          % (r.added, r.replaced, r.moved, r.retired, len(r.missing), r.skipped_removed))
     if r.deferred:
         print("Waiting for the complete collection: " + ", ".join(r.deferred))
     if r.damaged:
@@ -330,6 +350,12 @@ def cmd_repair(a):
     print("The missing files will come back with the next update or pack.")
 
 
+_PUBLISHER_FLAGS = (
+    (("--supersedes",), dict(default=None, help="file of old,new path pairs (JSON or CSV): files the new release replaces")),
+    (("--prev-pack",), dict(default=None, help="the previous pack folder (its manifest gives the old files' hashes)")),
+    (("--notes",), dict(default=None, help="JSON file {language: text}: a short note shown with the update")))
+
+
 def build_parser():
     ap = argparse.ArgumentParser(prog="libsync")
     sp = ap.add_subparsers(dest="cmd", required=True)
@@ -351,7 +377,8 @@ def build_parser():
         (("--manifest-only",), dict(action="store_true", help="hash and sign only; copy nothing into store/")),
         (("--workers",), dict(type=int, default=1, help="hash this many files at once")),
         (("--known-hashes",), dict(default=None, help="file of '<sha256>  <manifest path>' lines computed elsewhere")),
-        (("--progress",), dict(action="store_true", help="progress lines on stderr")))
+        (("--progress",), dict(action="store_true", help="progress lines on stderr")),
+        *_PUBLISHER_FLAGS)
     add("amend", cmd_amend, req("--pack"), req("--add"), req("--source"), req("--key"), req("--trust"), req("--out"),
         ((("--now",)), dict(type=int, default=None, help="unix time for the expiry check (tests)")))
     add("adopt", cmd_adopt, req("--lib"), req("--pack"), req("--trust"),
@@ -364,7 +391,7 @@ def build_parser():
         (("--forbid",), dict(action="append", help="a name that must not appear anywhere in the pack")),
         (("--push",), dict(action="store_true", help="push with server/scripts/push.sh (PI_HOST etc. from env)")),
         (("--local-dest",), dict(default=None, help="push into this local folder instead (test mode)")),
-        (("--dry-run",), dict(action="store_true")), (("--push-script",), dict(default=None)))
+        (("--dry-run",), dict(action="store_true")), (("--push-script",), dict(default=None)), *_PUBLISHER_FLAGS)
     add("endpoints", cmd_endpoints, req("--draft"), req("--root-key"), req("--trust"), req("--serial", type=int),
         req("--out"), ((("--days",)), dict(type=float, default=180)),
         ((("--expires",)), dict(type=int, default=None, help="unix time; overrides --days")),
@@ -385,6 +412,8 @@ def build_parser():
         (("--root-key",), dict(default=None, help="needed when the notice holds an address")),
         (("--trust",), dict(default=None)),
         (("--forbid",), dict(action="append", help="a name that must not appear in the notice")))
+    add("pairs", cmd_pairs, req("--prev-pack"), req("--next-pack"), req("--out"),
+        (("--moves",), dict(default=None, help="CSV or JSON of old,new rows you already know: they win over the name guess")))
     add("preview", cmd_preview, req("--lib"), req("--pack"), req("--trust"))
     prog = (("--progress",), dict(action="store_true", help="show a percentage on stderr"))
     add("import", cmd_import, req("--lib"), req("--pack"), req("--trust"), prog)

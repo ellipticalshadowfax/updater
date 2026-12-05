@@ -3,7 +3,7 @@ import os
 import shutil
 import unittest
 
-from tests.helpers import (Env, NOW, HIST, HIST_ES, ATLAS, ROME, GREECE, WW2, ROMA, ATLAS1, ATLAS2,
+from tests.helpers import (Env, NOW, nothing_retired, HIST, HIST_ES, ATLAS, ROME, GREECE, WW2, ROMA, ATLAS1, ATLAS2,
                            TALK, INTRO, LESSON, ALL_PATHS, sha, read, write, snapshot, content_files,
                            tamper, can_symlink)
 from libsync import importer, state
@@ -121,7 +121,7 @@ class UpdateScenarios(unittest.TestCase):
         self.assertEqual((res.moved, res.added, res.missing), (1, 0, []))
         self.assertTrue(os.path.isfile(p(self.lib, "Books/History/rome/rome.txt")))
         self.assertFalse(os.path.exists(p(self.lib, ROME)))
-        self.assertFalse(os.path.exists(p(self.lib, "_Removed")))       # moved, not retired
+        self.assertTrue(nothing_retired(self.lib))       # moved, not retired
         self.assertIn("Books/History/rome/rome.txt", state.load_state(self.lib)["have"])
 
     def test_move_between_collections_and_dest_rename(self):

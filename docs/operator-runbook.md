@@ -211,6 +211,18 @@ signed `"with"` field (counts are printed by `build`; no key means no links), an
 several collections share one folder (an EPUB / PDF / index split, as in `samples/spec-example.json`). Thumbnail junk folders can be excluded through
 `exclude` and `exclude_dirs`. Old clients ignore all of it. Details: `core/README.md`, "Default flags, sidecar links and collection splits".
 
+### Publishing a reorganization (renamed or changed files)
+
+Use this when a release moves files to new paths AND changes their bytes, so the drive cannot tell the new file is the old one. Without it, drives keep the old copies next to the new ones. `core/README.md`, "Supersedes and notes", has the details.
+
+1. Keep the previous release's pack folder (at least its `manifest.json`).
+2. Build a manifest-only pack of the new tree: `python3 -m libsync build --spec SPEC --source SRC --key SIGNING_KEY --delegation DELEG --out NEXT_PACK --manifest-only --workers 4`.
+3. Propose the pairs: `python3 -m libsync pairs --prev-pack PREV_PACK --next-pack NEXT_PACK --out pairs.csv`. Optionally add `--moves MAP.csv` (your own `old,new` list; those rows win). It writes `pairs.csv` (`old,new,confidence,reason`) and `pairs-unmatched.txt` beside it.
+4. Open `pairs.csv` in a spreadsheet. Delete wrong rows and fix `new` cells; a row is a replacement only if you are sure the new file is the old one. Anything in `pairs-unmatched.txt` with no row keeps today's behaviour (the drive keeps the old copy). Keep two columns, `old,new` (extra columns and a header line are fine).
+5. Build or release the real pack with the pairs: add `--supersedes pairs.csv --prev-pack PREV_PACK` to your usual `build` or `release` command, and optionally `--notes notes.json` (`{"en": "...", "es": "..."}`, at most 2000 characters each). A path that is wrong (old not in the previous pack, new not in this one, a duplicate old, an old that is still listed) stops the build and names the path.
+6. Push as above. On the drive the replacement shows on the Updates screen as "replaces ...", ticked; after the update the old file is in `_Removed/` and `_Removed/WHAT CHANGED.txt` tells the holder what happened. Nothing is erased; the holder may delete `_Removed/` by hand.
+7. Keep the `--supersedes` pairs in every release for at least the next two releases (a drive that skips one still needs them). Drives must run a launcher that has the chooser and Updates screen first (see the first-hop procedure in section 11).
+
 ### Rotating bridges
 
 Bridges live in one signed file, `System/bridges.json`, in the collection whose `dest` is `System` (in the sample spec:
@@ -241,7 +253,7 @@ This has only been tested with local fakes, not on real Tor.
 verifies the old manifest, adds the collections and files named in `ADD.json` (`{"collections": {...}, "files": [{"col", "path", "from"}]}`;
 see `core/libsync/amend.py`), raises the version by one, keeps the delegation, and signs with the signing key. The output holds
 only the new files in `store/` (and `blocks/`): a delta for a partial push or an update, not a stand-alone pack. It only adds: an
-existing path or collection id is refused. Use it for notices and test files; build from the spec for anything bigger.
+existing path or collection id is refused. Use it for notices and test files; build from the spec for anything bigger. A `supersedes` list and `notes` in the old manifest are carried over unchanged.
 
 ## 6. pfSense (prose; adapt names to your version)
 
