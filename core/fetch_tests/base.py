@@ -40,8 +40,10 @@ class Base(object):
         kw.setdefault("free_bytes", 10 ** 9)
         kw.setdefault("reserve", 0)
         kw.setdefault("sleep", lambda s: None)
+        port = self.socks.port
+        kw.setdefault("stream_connect", lambda auth: functools.partial(socks5.connect, ("127.0.0.1", port), auth=auth))
         return Fetcher(lib or self.lib, self.env.anchors,
-                       functools.partial(socks5.connect, ("127.0.0.1", self.socks.port)), ONION, **kw)
+                       functools.partial(socks5.connect, ("127.0.0.1", port)), ONION, **kw)
 
     def store_requests(self):
         return [p for p in self.onion.paths() if p.startswith("/store/")]

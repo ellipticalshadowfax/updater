@@ -1,7 +1,7 @@
 """Minimal SOCKS5 client (RFC 1928, no-auth, CONNECT by domain name).
 
 The destination is always sent as a domain name so Tor resolves it (an .onion name never touches local
-DNS). No username/password is sent: we leak no identifier and let Tor's default isolation apply.
+DNS). No username/password is sent unless the caller asks (per-stream isolation): we leak no identifier.
 Alternative: PySocks would work, but this is ~40 lines and keeps the bundle dependency-free.
 """
 import socket
@@ -33,8 +33,10 @@ def _recv(sock, n):
     return buf
 
 
-def connect(proxy, host, port, timeout=60, create=socket.create_connection):
-    """Return a socket connected to host:port through the SOCKS5 proxy (host, port)."""
+def connect(proxy, host, port, timeout=60, create=socket.create_connection, auth=None):
+    """Return a socket connected to host:port through the SOCKS5 proxy (host, port). auth=(user, password) sends
+    them (RFC 1929): Tor keeps connections with different credentials on different circuits (the parallel streams of
+    fast mode use random ones; they identify nothing and are never reused)."""
     try:
         hb = host.encode("ascii")
     except UnicodeError:
@@ -47,9 +49,20 @@ def connect(proxy, host, port, timeout=60, create=socket.create_connection):
         raise SocksError("Could not reach the network proxy: %s" % e)
     try:
         sock.settimeout(timeout)
-        sock.sendall(b"\x05\x01\x00")
-        if _recv(sock, 2) != b"\x05\x00":
-            raise SocksError("The network proxy refused the connection.")
+        if auth is None:
+            sock.sendall(b"\x05\x01\x00")
+            if _recv(sock, 2) != b"\x05\x00":
+                raise SocksError("The network proxy refused the connection.")
+        else:
+            ub, pb = [x.encode("utf-8") if isinstance(x, str) else bytes(x) for x in auth]
+            if not (0 < len(ub) < 256 and 0 < len(pb) < 256):
+                raise SocksError("Bad proxy credentials.")
+            sock.sendall(b"\x05\x01\x02")
+            if _recv(sock, 2) != b"\x05\x02":
+                raise SocksError("The network proxy refused the connection.")
+            sock.sendall(b"\x01" + bytes([len(ub)]) + ub + bytes([len(pb)]) + pb)
+            if _recv(sock, 2) != b"\x01\x00":
+                raise SocksError("The network proxy refused the connection.")
         sock.sendall(b"\x05\x01\x00\x03" + bytes([len(hb)]) + hb + struct.pack(">H", port))
         ver, rep, _rsv, atyp = _recv(sock, 4)
         if ver != 5:

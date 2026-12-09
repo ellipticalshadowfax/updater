@@ -90,7 +90,7 @@ class Fresh(Base, unittest.TestCase):
         self.fetcher().run()
         self.assertTrue(self.onion.requests)
         for _path, hdr in self.onion.requests:
-            self.assertEqual(sorted(hdr), ["accept-encoding", "connection", "host"])
+            self.assertEqual(sorted(hdr), ["accept-encoding", "host"])      # keep-alive: no Connection header
         self.assertEqual(set(h for h, _ in self.socks.connects), {ONION})
 
     def test_metadata_is_fetched_before_content_and_in_priority_order(self):
@@ -149,7 +149,7 @@ class Resume(Base, unittest.TestCase):
         big_reqs = [h for p, h in self.onion.requests if p == self.path]
         self.assertEqual([h.get("range") for h in big_reqs], ["bytes=100000-"])
         self.assertEqual(read(os.path.join(self.lib, *BIG.split("/"))), self.data)
-        self.assertEqual(res.downloaded_bytes, 207000)
+        self.assertEqual(res.downloaded_bytes, 200000)          # the small files arrived in the first run: only the rest of the big one
 
     def test_resume_within_one_run(self):
         self.onion.cut[self.path] = 50000
@@ -196,16 +196,24 @@ class Resume(Base, unittest.TestCase):
         bad = bytearray(self.data)
         bad[5] ^= 1
         self.onion.overrides[self.path] = bytes(bad)
-        with self.assertRaises(HashMismatch):
-            self.fetcher().run()
-        self.assertEqual(content_files(self.lib), {})
+        res = self.fetcher().run()                                    # the other files still arrive: only this one fails
+        self.assertEqual((res.status, res.failed), ("partial", [self.big[:8]]))
+        self.assertNotIn(BIG, content_files(self.lib))
         self.assertEqual(self.store_requests().count(self.path), 3)   # 1 try + 2 refetches
+        with self.assertRaises(HashMismatch):                         # and when nothing else arrived it is the old error
+            f = self.fetcher(self.env.lib())
+            f.fetch_metadata()
+            f.download_one(self.big, len(self.data))
 
     def test_wrong_length_from_server_is_rejected(self):
         self.onion.overrides[self.path] = self.data + b"extra"
+        res = self.fetcher().run()
+        self.assertEqual((res.status, res.failed), ("partial", [self.big[:8]]))
+        self.assertNotIn(BIG, content_files(self.lib))
         with self.assertRaises(ServerError):
-            self.fetcher().run()
-        self.assertEqual(content_files(self.lib), {})
+            f = self.fetcher(self.env.lib())
+            f.fetch_metadata()
+            f.download_one(self.big, len(self.data))
 
 
 class Hostile(Base, unittest.TestCase):

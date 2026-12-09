@@ -28,17 +28,23 @@ class ImportProgress(unittest.TestCase):
         lib = self.env.lib()
         importer.import_pack(lib, self.pack, self.env.anchors, progress=self.cb, **KW)
         phases = [e[0] for e in self.events]
-        self.assertEqual(sorted(set(phases), key=phases.index), ["verify", "stage", "apply"])
-        for ph in ("verify", "stage"):
-            ev = [e for e in self.events if e[0] == ph]
-            self.assertEqual([e[1] for e in ev], sorted(e[1] for e in ev))
-            self.assertEqual((ev[-1][1], ev[-1][2]), (TOTAL, TOTAL))
+        # a copied pack is read once: it is verified while it is staged, so there is no separate "verify" phase
+        self.assertEqual(sorted(set(phases), key=phases.index), ["stage", "apply"])
+        ev = [e for e in self.events if e[0] == "stage"]
+        self.assertEqual([e[1] for e in ev], sorted(e[1] for e in ev))
+        self.assertEqual((ev[-1][1], ev[-1][2]), (TOTAL, TOTAL))
         ap = [e for e in self.events if e[0] == "apply"]
         self.assertEqual(ap[-1][1], ap[-1][2])
 
     def test_consume_still_reports_staging(self):
         importer.import_pack(self.env.lib(), self.pack, self.env.anchors, progress=self.cb, consume=True, **KW)
         self.assertEqual([e for e in self.events if e[0] == "stage"][-1][1:], (TOTAL, TOTAL))
+
+    def test_consume_reports_verify_for_the_linked_files(self):
+        importer.import_pack(self.env.lib(), self.pack, self.env.anchors, progress=self.cb, consume=True, **KW)
+        phases = [e[0] for e in self.events]
+        self.assertEqual(sorted(set(phases), key=phases.index), ["verify", "stage", "apply"])
+        self.assertEqual([e for e in self.events if e[0] == "verify"][-1][1:], (TOTAL, TOTAL))
 
     def test_nothing_to_do_reports_nothing_alarming(self):
         lib, pack = self.env.installed()

@@ -103,7 +103,15 @@ class TorManager(object):
         report = progress or (lambda t, pct, state: None)
         report(transport, 0, "starting")
         try:
-            self.proc = self.spawn([self.tor_path, "-f", rc], **hidden_popen_kwargs(self.windows))
+            kw = hidden_popen_kwargs(self.windows)
+            if os.name != "nt":                      # a Tor bundle's own libraries (libevent, openssl) sit beside tor
+                env = dict(os.environ)
+                if "LD_LIBRARY_PATH_ORIG" in env:    # PyInstaller: the user's own value, not the frozen app's libs
+                    env["LD_LIBRARY_PATH"] = env["LD_LIBRARY_PATH_ORIG"]
+                here = os.path.dirname(os.path.abspath(self.tor_path))
+                env["LD_LIBRARY_PATH"] = here + (os.pathsep + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
+                kw["env"] = env
+            self.proc = self.spawn([self.tor_path, "-f", rc], **kw)
         except OSError as e:
             raise TorError("Could not start Tor: %s" % e)
         deadline, last = self.clock() + timeout, -1

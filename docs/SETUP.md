@@ -46,12 +46,21 @@ flags; use it before copying any command from a document.
 
 ## 2. Running the tests
 
-Three suites, all `unittest`, no network, throwaway test keys and scratch trees. Last run on modern Python 3.12: core 517, fetch 250, launcher 340, all OK. Counts change as tests are added. `python tools/run_tests.py` runs the three suites in parallel (about 12 s) and prints the counts; the raw commands follow.
+Three suites, all `unittest`, no network, throwaway test keys and scratch trees. Last run: core 664, fetch 329, launcher 443, all OK, under both Python 3.12 and 3.8; the 3.8 run was made without `DISPLAY` and so skipped 29 launcher tests (the Tk tests); the 3.12 run had the nested display below. Counts change as tests are added. `python tools/run_tests.py [interpreter]` runs the three suites in parallel and prints the counts (about 30 s on the last run); the raw commands follow.
 
 ```bash
 cd $REPO/core && $PY -m unittest discover -s tests -t .          # core
 cd $REPO/core && $PY -m unittest discover -s fetch_tests -t .    # fetcher (local fake servers)
 cd $REPO      && $PY -m unittest discover -s launcher/tests -t . # launcher (model, chooser, self-update; includes a Tk smoke test)
+```
+
+The Tk tests need a display and are skipped without one. To run them without windows appearing on your desktop, use a nested
+X server (never your real display).
+Xephyr must be installed first (the package name depends on your distribution). It needs a moment to start before the first test run uses it:
+
+```bash
+Xephyr :99 -screen 1280x900 -ac -no-host-grab &
+DISPLAY=:99 $PY tools/run_tests.py $PY
 ```
 
 Repeat all three with `PY=$HOME/.local/share/updater-build-py38/bin/python` before any release or build. The
@@ -208,6 +217,25 @@ PyInstaller cannot cross-compile, so `Launcher.exe` is built on a Windows runner
 Use `docs/windows-test-checklist.md` on a spare drive and a VM (Windows 10/11 modern; Windows
 7/8 for py38). Record what passed and what did not so the docs list only what was tested.
 
+### The Linux build
+
+PyInstaller builds for the OS it runs on, so build on Linux. Python, `stem` and PyNaCl are bundled into the program; Tor
+is added beside it (needs `python3-tk` on the build machine; the target needs only a desktop):
+
+```bash
+$PY -m pip install -r packaging/requirements-build-modern.txt
+$PY packaging/build.py modern                    # dist/modern/Launcher/{Launcher,_internal/}; runs check_build.py on it (no Tor yet)
+$PY packaging/linux_tor.py dist/modern/Launcher  # pinned, checksummed Linux Tor Expert Bundle into Launcher/Tor/
+$PY packaging/check_build.py dist/modern/Launcher --forbid "<YOUR_NAME>" --forbid "<YOUR_HOSTNAME>"
+```
+
+Run them in this order: build, then `linux_tor.py`, then `check_build.py` by hand. The check inside `build.py` runs before
+Tor is copied in, so only the last run covers `Tor/`. Then add `trust.json`, `online.json`, `ClientAuth/` and `Library/` next to
+`Launcher`, as on Windows. A drive mounted
+`noexec`, or a `Tor/tor` without the executable bit, is reported by name when you press Update online; a `tor` on `PATH`
+is used if `Tor/tor` is absent. Bump `TOR_VERSION` and `TOR_BUNDLE_SHA256` in `linux_tor.py` together with the Windows pins.
+From source, `python -m launcher --app-dir <FOLDER>` works too (needs `pynacl` and `stem` installed).
+
 ## 6. Launcher releases, self-update and the first hop
 
 **Later updates (self-update, root-signed).** A launcher release is `System/launcher-release.json` plus a detached
@@ -270,6 +298,17 @@ sh tools/pi-e2e/run_measure.sh     # needs ONION, TOR, AUTH, BIGFILE, OUT (see i
 ```
 `tools/measure_modes.py` is the measurement tool behind `run_measure.sh`; it requires `--confirm-test-onion` and is never
 pointed at the production service. `tools/` is on the build checker's never-ship list.
+
+### Flush benchmark (Windows)
+
+`tools/flushbench.py` measures how long writing the same files takes with different flush strategies (`none`, `per-file`,
+`threads-N`, `big-only`, `volume`) on a given drive; it writes a results text file. Windows keeps a flush per file in the staging
+step, because it has no such call that works without administrator rights (the volume mode is the closest candidate); this tool is meant to show what that costs. Run it as
+`python tools/flushbench.py <TARGET_FOLDER> [--small N] [--big MB] [--runs R] [--out FILE]`. It only creates one new folder,
+`_flushbench_<pid>`, inside the folder you give it, writes there and deletes it again; it touches nothing else on the drive and
+refuses to run if the folder does not exist. The `volume` mode needs an administrator prompt and is skipped if not permitted.
+`.github/workflows/build-flushbench.yml` builds a one-file `flushbench.exe` on a Windows runner (artifact `flushbench`) so the
+drive's PC needs no Python. No Windows results exist yet.
 
 ## 8. Operator-only steps
 

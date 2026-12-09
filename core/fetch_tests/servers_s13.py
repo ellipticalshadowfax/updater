@@ -111,6 +111,8 @@ class RoutedSocks(FakeSocks):
                 c.sendall(bytes([5, 4, 0, 1]) + b"\0" * 6)
                 return
             up = socket.create_connection(("127.0.0.1", self.routes[host]))
+            for sock in (c, up):
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             c.sendall(b"\x05\x00\x00\x01" + b"\0" * 6)
 
             def pump(a, b):

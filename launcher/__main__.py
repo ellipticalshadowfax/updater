@@ -38,11 +38,13 @@ def build_model(config, lang):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="launcher")
+    ap.add_argument("--app-dir", help="the drive folder (trust.json, online.json, Tor/, ClientAuth/, Library/); "
+                                      "default: the repo root when run from source")
     ap.add_argument("--library")
     ap.add_argument("--trust")
     ap.add_argument("--lang", choices=("en", "es"))
     a = ap.parse_args(argv)
-    config = Config(library=a.library, trust=a.trust)
+    config = Config(app_dir=a.app_dir, library=a.library, trust=a.trust)
     outcome = self_update_start(config)   # finish, undo or leave alone a staged program update
     if outcome.restart:
         selfupdate.relaunch(argv if argv is not None else sys.argv[1:])

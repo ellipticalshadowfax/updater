@@ -16,6 +16,7 @@ import functools
 import json
 import os
 import re
+import shutil
 import time
 
 from . import _libsync  # noqa: F401
@@ -28,7 +29,7 @@ from libsync.paths import META
 from fetch import bridges as bridges_mod
 from fetch import endpoints as endpoints_mod
 from fetch import socks5
-from fetch.downloader import DownloadMode, Fetcher, SLOW
+from fetch.downloader import DownloadMode, Fetcher, FilesFailed, FLOOR_RATE, SLOW, clamp_streams
 from fetch.errors import Cancelled, NetworkError, TorError
 from fetch.tor import TorManager
 
@@ -48,6 +49,14 @@ def tor_name():
     return _exe("tor")
 
 
+def _find(path):
+    """path if it is a file; else (not Windows) the same program on PATH (a system `tor`), else path."""
+    if os.path.isfile(path) or os.name == "nt":
+        return path
+    return shutil.which(os.path.basename(path)) or path
+
+
+TOR_RETRIES = 6      # consecutive failures that moved no byte before a file is given up on (waits 2, 4, 8, 16, 32, 45 s)
 _DOWNLOAD_KEYS = ("mode", "custom")
 _CUSTOM_KEYS = ("blocks_min", "blocks_max", "delay_min", "delay_max")
 
@@ -56,9 +65,11 @@ def download_settings(settings):
     """The "download" part of online.json -> (default mode "fast"|"slow", the DownloadMode that slow means here).
 
         "download": {"mode": "fast"}                     the default; also what an absent "download" means
-        "download": {"mode": "slow"}                     the built-in slow preset
+        "download": {"mode": "slow"}                     the built-in slow preset: 16 blocks (32 MiB) per request, 5 to
+                                                          15 s between requests, about 12 GB an hour (300 GB: about 25 h)
         "download": {"mode": "custom", "custom": {"blocks_min": 1, "blocks_max": 4, "delay_min": 2, "delay_max": 30}}
-                                                          slow, with the operator's numbers for the whole batch
+                                                          slow, with the operator's numbers for the whole batch (this
+                                                          example is 1 to 4 blocks, 2 to 30 s: about 0.33 MB/s)
 
     "custom" values may also sit beside "fast" or "slow": they then define what Slow means on this drive. There is no
     per-chunk or circuit setting; any other key is refused. Raises OnlineSettingsProblem (plain text in the detail)."""
@@ -165,6 +176,8 @@ class CoreFetcher(object):
     resumable = True      # the launcher must keep .library/fetch after a failure so the next run resumes
     consume = True        # the launcher previews/imports with consume=True: downloads are linked, not copied
 
+    streams_capable = True    # set_streams(n): parallel downloads in fast mode (the preview offers 1, 2 or 4)
+
     clearnet_capable = True   # a clearnet endpoint is used only after ask_clearnet(kind, host) -> True
 
     def __init__(self, config, settings, anchors=None, connect=None, tor_factory=None, now=None,
@@ -179,9 +192,11 @@ class CoreFetcher(object):
         self.ask_clearnet = None                      # set by the launcher: ask_clearnet(kind, host) -> bool
         self._direct_connect, self._tls = direct_connect, tls
         self.endpoint_notes = []                      # [(code, English detail)]: "refused", "conflict"
+        self.failed = []                              # hash prefixes the last fetch_files could not fetch (it raised FilesFailed)
         self.notice_files = {}                        # {path: bytes} the last preview fetched
         self.default_mode, self._slow = download_settings(self.settings)
         self.mode = self.default_mode                 # for this update; set_mode() changes it, never the settings
+        self.streams = 1                              # likewise, per update (fast mode only; slow is always one)
         self.tor = None
         self.fetcher = None
         self.accept_updates, self.delete_removed = None, ()      # the Updates / Removed screens' choices
@@ -201,12 +216,55 @@ class CoreFetcher(object):
         if self.fetcher is not None:
             self.fetcher.mode = self._mode_obj()
 
+    def set_streams(self, n):
+        self.streams = clamp_streams(n)
+        if self.fetcher is not None:
+            self.fetcher.streams = self.streams
+
+    def _stream_connect(self):
+        """connect(host, port) maker for one worker, with its own SOCKS credentials (Tor: its own circuit); None when
+        the connection is not Tor's SOCKS port (a test double): the workers then share the plain connect."""
+        tor = self.tor
+        if tor is None or self._injected_connect is not None:
+            return None
+        addr = tuple(tor.socks_address)
+        return lambda auth: functools.partial(socks5.connect, addr, auth=auth)
+
     def _mode_obj(self):
         return self._slow if self.mode == "slow" else None
+
+    @property
+    def copy_on_import(self):
+        """True when the drive's filesystem cannot hard-link (exFAT/FAT32): the import then copies every downloaded
+        file, so the update needs the download space TWICE. Known once fetch_manifest has run (False before)."""
+        return bool(self.fetcher is not None and not self.fetcher.can_link())
+
+    def extra_copy_bytes(self, missing_bytes):
+        """Space on top of the download itself that the import needs because it copies (0 when it can link). The
+        preview's need + download fits-check should add this; download_files' own space check already does."""
+        return self.fetcher.extra_copy_bytes(missing_bytes) if self.fetcher is not None else 0
+
+    def space_note(self, missing_bytes):
+        """None, or {"code": "copy_on_import", "extra_bytes": n, "text": English} when this drive cannot hard-link and
+        so needs the download space twice: say so plainly in the preview instead of silently doubling."""
+        extra = self.extra_copy_bytes(missing_bytes)
+        if not extra:
+            return None
+        return {"code": "copy_on_import", "extra_bytes": extra,
+                "text": "This drive's file system cannot link files, so the update needs the download space twice: "
+                        "once for the download and once for the copy into the library."}
 
     def slow_rate(self):
         """Average bytes per second of Slow on this drive (the preview's estimate), ignoring transfer time."""
         return self._slow.average_rate()
+
+    def transfer_rate(self):
+        """Bytes per second the estimate assumes for the transfer itself (the core's floor, or a lower measured speed)."""
+        return self.fetcher.transfer_rate() if self.fetcher is not None else FLOOR_RATE
+
+    def partial_bytes(self, wanted):
+        """Bytes of `wanted` [(hash, size)] already held in partial files the download would resume (0 without a session)."""
+        return self.fetcher.partial_bytes(wanted) if self.fetcher is not None else 0
 
     # -- setup checks -------------------------------------------------------------------------------
     def _paths(self):
@@ -214,8 +272,8 @@ class CoreFetcher(object):
         tor_dir = os.path.join(app, TOR_DIRNAME)
         pt_dir = os.path.join(tor_dir, "pluggable_transports")
         pts = {}
-        lyre = os.path.join(pt_dir, _exe("lyrebird"))
-        snow = os.path.join(pt_dir, _exe("snowflake-client"))
+        lyre = _find(os.path.join(pt_dir, _exe("lyrebird")))
+        snow = _find(os.path.join(pt_dir, _exe("snowflake-client")))
         if os.path.isfile(lyre):
             pts["obfs4"] = pts["webtunnel"] = lyre
             # Tor 16's Expert Bundle has no separate snowflake-client: Snowflake is built into lyrebird (its own
@@ -224,7 +282,7 @@ class CoreFetcher(object):
             pts["snowflake"] = lyre
         if os.path.isfile(snow):
             pts["snowflake"] = snow
-        return os.path.join(tor_dir, tor_name()), pts, os.path.join(app, AUTH_DIRNAME)
+        return _find(os.path.join(tor_dir, tor_name())), pts, os.path.join(app, AUTH_DIRNAME)
 
     def _check_setup(self):
         if not _ONION.match(str(self.settings.get("onion") or "")):
@@ -233,7 +291,16 @@ class CoreFetcher(object):
             return
         tor_path, _pts, auth_dir = self._paths()
         if not os.path.isfile(tor_path):
-            raise OnlineSetupProblem("the Tor program is missing: " + os.path.join(TOR_DIRNAME, tor_name()))
+            raise OnlineSetupProblem("the Tor program is missing: " + os.path.join(TOR_DIRNAME, tor_name())
+                                     + ("" if os.name == "nt" else " (or install `tor` on this computer)"))
+        if self.tor_factory is TorManager:                 # the real thing, not a test double
+            if os.name != "nt" and not os.access(tor_path, os.X_OK):
+                raise OnlineSetupProblem("the Tor program cannot be run (%s): is it marked executable, and is the "
+                                         "drive mounted without noexec?" % tor_path)
+            try:
+                import stem  # noqa: F401
+            except ImportError:
+                raise OnlineSetupProblem("the Python package `stem` is missing (python -m pip install stem)")
         try:
             keyfiles = [n for n in os.listdir(auth_dir) if n.endswith(".auth_private")]
         except OSError:
@@ -331,13 +398,19 @@ class CoreFetcher(object):
             f = Fetcher(self.config.library, self.anchors(), self._connect, eps[0].host, eps[0].port,
                         now=self.now, free_bytes=self.free_bytes, sleep=self.sleep, backoff=self.backoff,
                         **dict({"mode": self._mode_obj(), "newnym": getattr(self.tor, "newnym", None),
+                                "retries": TOR_RETRIES,
                                 "endpoints": eps, "confirm": self._confirm, "clearnet": self.clearnet,
-                                "direct_connect": self._direct_connect, "tls": self._tls},
+                                "direct_connect": self._direct_connect, "tls": self._tls,
+                                "streams": self.streams, "stream_connect": self._stream_connect()},
                                **self.fetcher_kwargs))
             f.attempt_timeout = endpoints_mod.ENDPOINT_TIMEOUT
             f.cancel = cancel
-            f.fetch_metadata()
-            pack = f.stage_metadata()
+            f.progress = progress                     # "metadata" i of n while the signed file list arrives
+            try:
+                f.fetch_metadata()
+                pack = f.stage_metadata()
+            finally:
+                f.progress = None
             self.notice_files = self._notice_files(f)
         except BaseException:
             self.close()
@@ -365,6 +438,7 @@ class CoreFetcher(object):
             raise FetchFailed("no update session")
         f.cancel = cancel
         f.mode = self._mode_obj()
+        f.streams = self.streams
         f.on_wait = waiting                           # waiting(seconds_left, pause_total) during a slow-mode pause
         f.progress = (lambda ph, d, t: progress(d, t)) if progress else None
         f.accept_updates, f.delete_removed = self.accept_updates, set(self.delete_removed)
@@ -373,4 +447,8 @@ class CoreFetcher(object):
                                    free_bytes=self.free_bytes, reserve=f.reserve, consume=True, **choices)
         # plan from the metadata alone, so files kept from an earlier run are re-hashed by download_needed
         pp = importer.plan_pack(self.config.library, f.meta, self.anchors(), now=self.now, **choices)
-        f.download_needed(pp.missing, pv)
+        self.failed = []
+        f.download_needed(pp.missing, pv, man=pp.manifest)
+        if f.failed:                                  # the rest arrived; the model salvages (partial import, work kept)
+            self.failed = list(f.failed)
+            raise FilesFailed(f.failed, f.failure)

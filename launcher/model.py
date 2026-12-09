@@ -21,6 +21,7 @@ from .chooser import Chooser
 from .config import Config
 from fetch import notices as notices_client
 from fetch import launcher_update as launcher_update_client
+from fetch.downloader import FLOOR_RATE
 from fetch.errors import Cancelled
 from .errors_map import FetchUnavailable, describe_error
 from . import selfupdate
@@ -109,6 +110,7 @@ class NullFetcher(object):
 
 PACK_MARKER = "manifest.json"
 SYSTEM_DEST = "System"             # the collection at this dest holds bridges.json; the user never needs to see it
+DEFERRED_SHOWN = 20                # most deferred collection names an import result spells out
 SAMPLE_SHARE = 0.05                # the share of files a sample check reads in full (the core default; the texts say 5%)
 
 
@@ -131,19 +133,26 @@ def find_packs(folder, max_depth=2):
 
 
 class PreviewView(object):
-    def __init__(self, pv, t, online=False):
+    def __init__(self, pv, t, online=False, extra_bytes=0, have_bytes=0):
+        """extra_bytes: online only; space the import's copy needs on top of the download (a drive that cannot
+        hard-link needs the download space twice), so the fits-check and the shortfall are honest. have_bytes: online
+        only; bytes already held in partial files a download resumes (Fetcher.partial_bytes): not downloaded again, so
+        left out of the download size and of the space still needed for it."""
         self.need_bytes, self.free_bytes = pv.need_bytes, pv.free_bytes
         self.missing_bytes, self.shortfall, self.moved = pv.missing_bytes, pv.shortfall, pv.moved
         if online:                                        # nothing is in the pack yet; it must all be fetched
-            self.fits = pv.fits_with_download
-            self.shortfall = max(0, pv.need_bytes + pv.missing_bytes + pv.reserve - pv.free_bytes)
+            self.missing_bytes = max(0, pv.missing_bytes - max(0, have_bytes))
+            self.shortfall = max(0, pv.need_bytes + self.missing_bytes + extra_bytes + pv.reserve - pv.free_bytes)
+            self.fits = not self.shortfall
         else:
             self.fits = pv.fits
         self.nothing_to_do = not (pv.need_bytes or pv.missing_bytes or pv.moved)
         L = []
         if online and pv.missing_bytes:
             key = "online.preview.dl" if pv.need_bytes else "online.preview.dl_only"
-            L.append(t(key, dl=t.size(pv.missing_bytes), need=t.size(pv.need_bytes), free=t.size(pv.free_bytes)))
+            L.append(t(key, dl=t.size(self.missing_bytes), need=t.size(pv.need_bytes), free=t.size(pv.free_bytes)))
+            if extra_bytes:
+                L.append(t("online.preview.copytwice", extra=t.size(extra_bytes)))
         elif self.nothing_to_do:
             L.append(t("online.uptodate" if online else "import.preview.nothing"))
         else:
@@ -177,7 +186,11 @@ class ImportView(object):
             if n:
                 L.append(t(key, n=n))
         if r.deferred:
-            L.append(t("import.done.deferred", names=", ".join(sorted(r.deferred))))
+            names = sorted(r.deferred)
+            shown = ", ".join(names[:DEFERRED_SHOWN])
+            if len(names) > DEFERRED_SHOWN:                   # a big update can defer hundreds: name some, count the rest
+                shown += t("common.and_more", n=len(names) - DEFERRED_SHOWN)
+            L.append(t("import.done.deferred", names=shown))
         sm = getattr(r, "summary", None)                  # what the update did with changed, kept and removed files
         self.summary = sm
         self.moved = list(sm.moved) if sm is not None else []
@@ -224,12 +237,21 @@ class FillView(object):
         self.lines.insert(0, t("share.done") if self.sent_any else t("share.nothing"))
 
 
+class _Snapshot(object):
+    """One read of the library (see Launcher._snapshot). Language-free: the kept group's title is added per call."""
+
+    def __init__(self, stamp):
+        self.stamp, self.man, self.status, self.system, self.kept = stamp, None, {}, set(), []
+        self.removed, self.live = [], {}          # the state's tombstones and the managed files really on disk
+
+
 class Launcher(object):
     def __init__(self, config=None, lang="en", fetcher=None, free_bytes=None, now=None):
         self.config = config or Config()
         self.t = Translator(lang)
         self.fetcher = fetcher or NullFetcher()
         self._free, self._now, self._anchors = free_bytes, now, None
+        self._snap = None                          # the library read once (see _snapshot)
         self.broker = AskBroker()                  # questions the fetcher asks the user (clearnet backup servers)
         self.self_update_outcome = None            # set by __main__: what the start-up step of a program update did
         self.restart_requested = False             # the screen's "Restart now": __main__ starts the program again
@@ -250,7 +272,8 @@ class Launcher(object):
             kw["now"] = self._now
         return kw
 
-    _PROGRESS_PHASES = ("verify", "stage", "apply", "copy", "download", "check", "check.files", "tor", "wait")
+    _PROGRESS_PHASES = ("verify", "stage", "apply", "copy", "download", "check", "check.files", "tor", "wait",
+                        "metadata", "preview", "remove")
 
     def progress_view(self, phase, done, total):
         """(fraction 0..1 or None for 'unknown', text) for a libsync/fetcher progress event."""
@@ -263,9 +286,11 @@ class Launcher(object):
             return frac, self.t(key, pct=int(min(100, max(0, done))))
         if phase == "wait":                                # done = seconds of this pause still to go (slow mode)
             return None, self.t(key, s=int(math.ceil(max(0, done))))
-        if phase == "apply":
+        if phase in ("apply", "preview"):
             return frac, self.t(key)
-        if phase == "check.files":                         # a quick check counts files, not bytes
+        if phase == "metadata":                            # done = files already fetched (counts from 0)
+            return frac, self.t(key, done=min(int(total), int(done) + 1), total=int(total))
+        if phase in ("check.files", "remove"):             # these count files, not bytes
             return frac, self.t(key, done=int(done), total=int(total))
         if not known:
             return None, self.t("common.working")
@@ -320,8 +345,13 @@ class Launcher(object):
 
     # -- home -------------------------------------------------------------------------------------
     def home_info(self):
-        return self._guard(lambda: {"free": self.free_space(), "has_library": bool(self._status_raw()),
-                                    "free_text": self.t("home.free", free=self.t.size(self.free_space()))})
+        """Free space and whether the drive has a library. Reads nothing but the folder and the list's file name (the
+        home screen is redrawn on every language toggle and after every task)."""
+        def go():
+            free = self.free_space()
+            has = os.path.isdir(self.config.library) and os.path.exists(state.meta_path(self.config.library, "manifest.json"))
+            return {"free": free, "has_library": has, "free_text": self.t("home.free", free=self.t.size(free))}
+        return self._guard(go)
 
     # -- button 2: import from USB/folder -----------------------------------------------------------
     def preview_import(self, pack_dir):
@@ -336,10 +366,14 @@ class Launcher(object):
         from the Updates and Removed screens (see review_changes); None: as before."""
         def go():
             self._ensure_library()
-            return ImportView(importer.import_pack(self.config.library, pack_dir, self.anchors(),
-                                                   progress=self._reporter(progress),
-                                                   accept_updates=accept_updates, delete_removed=delete_removed or (),
-                                                   lang=self.lang, **self._kw()), self.t, lib=self.config.library)
+            try:
+                return ImportView(importer.import_pack(self.config.library, pack_dir, self.anchors(),
+                                                       progress=self._reporter(progress),
+                                                       accept_updates=accept_updates,
+                                                       delete_removed=delete_removed or (),
+                                                       lang=self.lang, **self._kw()), self.t, lib=self.config.library)
+            finally:
+                self.invalidate()
         return self._guard(go)
 
     # -- the change screens: updates, removed, moved ----------------------------------
@@ -354,15 +388,41 @@ class Launcher(object):
             return ChangeSet(ch, self.t, hide=self._system_ids())
         return self._guard(go)
 
-    def check_choices(self, pack_dir, selection, cs, online=True):
+    def check_choices(self, pack_dir, selection, cs, online=True, progress=None):
         """Result(PreviewView) of applying with the screens' choices: whether it still fits (refused updates download
-        nothing, so unticking some can make it fit)."""
+        nothing, so unticking some can make it fit). Reads the library: call it off the Tk thread. progress is the
+        usual UI callback (it gets the 'preview' phase text)."""
         def go():
+            rep = self._reporter(progress)
+            if rep is not None:
+                rep("preview", 0, 0)
             pv = importer.preview_pack(self.config.library, pack_dir, self.anchors(), selection=selection,
                                        accept_updates=cs.accept_updates(), delete_removed=cs.delete_removed(),
                                        consume=online and self._fetcher_flag("consume"), **self._kw())
-            return PreviewView(pv, self.t, online=online)
+            have = self._partial_bytes(pv, pack_dir, selection=selection, accept_updates=cs.accept_updates(),
+                                       delete_removed=cs.delete_removed()) if online else 0
+            extra = self._extra_bytes(pv) if online else 0
+            return PreviewView(pv, self.t, online=online, extra_bytes=extra, have_bytes=have)
         return self._guard(go)
+
+    def _partial_bytes(self, pv, pack, **choices):
+        """Bytes of the download already held in partial files that would be resumed (0 when the fetcher cannot say).
+        The files to fetch come from the same plan the preview was made from (choices: its selection and so on).
+        Cancel passes through; anything else only costs the saving."""
+        count = getattr(self.fetcher, "partial_bytes", None)
+        if count is None or not pv.missing_bytes:
+            return 0
+        try:
+            pp = importer.plan_pack(self.config.library, pack, self.anchors(), **dict(self._now_kw(), **choices))
+            return max(0, min(int(count(pp.missing)), pv.missing_bytes))
+        except Cancelled:
+            raise
+        except Exception:
+            return 0
+
+    def _extra_bytes(self, pv):
+        extra = getattr(self.fetcher, "extra_copy_bytes", None)
+        return extra(pv.missing_bytes) if extra else 0
 
     def delete_removed_text(self, cs):
         """(title, body, yes label) of the confirmation before ticked files are moved to _Removed/, or None when
@@ -446,9 +506,13 @@ class Launcher(object):
             try:
                 kw = {"cancel": cancel} if cancel is not None else {}
                 self._wire_clearnet(cancel)
-                pack = self.fetcher.fetch_manifest(dest, self._reporter(progress), **kw)
+                rep = self._reporter(progress)
+                pack = self.fetcher.fetch_manifest(dest, rep, **kw)
+                if rep is not None:
+                    rep("preview", 0, 0)
                 pv = importer.preview_pack(self.config.library, pack, self.anchors(),
                                            consume=self._fetcher_flag("consume"), **self._kw())
+                have = self._partial_bytes(pv, pack)  # what an interrupted run left: not downloaded again
             except Exception:
                 self._close_fetcher()
                 self._drop_fetch_dir(failed=True)
@@ -457,9 +521,10 @@ class Launcher(object):
                 except OSError:
                     pass
                 raise
-            plan = OnlinePlan(pack, PreviewView(pv, self.t, online=True), pv)
+            plan = OnlinePlan(pack, PreviewView(pv, self.t, online=True, extra_bytes=self._extra_bytes(pv),
+                                                have_bytes=have), pv)
             n_size_lines = len(plan.view.lines)
-            self._offer_modes(plan, pv)
+            self._offer_modes(plan, pv, plan.view.missing_bytes)
             self._endpoint_lines(plan)
             self._time_lines(plan)
             plan.extra_lines = plan.view.lines[n_size_lines:]      # the notes without the everything-size line
@@ -493,6 +558,10 @@ class Launcher(object):
         plan.recorded = sel
         plan.selection = sel if sel is not None else selmod.default_selection(pp.manifest)
 
+    def catalogue(self, plan, selection=None):
+        """Result(Chooser or None): catalogue_view for a worker thread."""
+        return self._guard(self.catalogue_view, plan, selection)
+
     def catalogue_view(self, plan, selection=None):
         """The chooser for an online plan: a Chooser (lazy tree, ticks, search, file-type filter, fit bar), or None when
         the plan has no list of files. Builds one line per collection and nothing below. selection: start from
@@ -500,11 +569,16 @@ class Launcher(object):
         if plan.manifest is None:
             return None
         lib = self.config.library
-        st = state.load_state(lib)
+        if os.path.isdir(lib) and self._snapshot().man is not None:      # the shared read of the drive
+            snap = self._snapshot()
+            live, removed = snap.live, snap.removed
+        else:
+            st = state.load_state(lib)
+            live, removed = state.live_entries(lib, st), st["removed"]
         man = plan.manifest
         self._freeze_old_drive(plan)
         hide = set(cid for cid, c in man["collections"].items() if str(c.get("dest", "")).strip("/") == SYSTEM_DEST)
-        return Chooser(man, selection or plan.selection, state.live_entries(lib, st), st["removed"], self.t, self.lang,
+        return Chooser(man, selection or plan.selection, live, removed, self.t, self.lang,
                        free=self.free_space(), hide=hide, recorded=plan.recorded)
 
     # -- notices: plain text from the signed System/notices.json; nothing here opens or runs anything ----
@@ -548,18 +622,32 @@ class Launcher(object):
         if notice is not None:
             notices_core.mark_seen(self.config.library, notice.id)
 
-    def _offer_modes(self, plan, pv):
+    def _offer_modes(self, plan, pv, missing=None):
         """A fetcher that can do slow mode (slow_capable) lets the user pick Normal or Slow for this update; the
-        default is the drive's online.json mode. The preview gets one line saying slow takes longer, with the estimate
-        from the mode's average rate (pauses included, transfer time not)."""
+        default is the drive's online.json mode. The preview gets one line saying slow takes longer, with a rough
+        estimate: the mode's pauses (its average rate) plus the transfer itself at the fetcher's transfer_rate() (a
+        conservative floor, or a lower speed it measured). missing: the bytes still to download (default: all of
+        pv's); the estimate is a guess, never a promise."""
         if not self._fetcher_flag("slow_capable"):
             return
         plan.can_choose_mode = True
         plan.mode = getattr(self.fetcher, "default_mode", "fast")
+        if self._fetcher_flag("streams_capable"):         # parallel streams: Normal mode only, 1 unless the user asks
+            plan.can_choose_streams, plan.streams = True, 1
+            plan.streams_text = self.t("online.streams.note")
         rate = self.fetcher.slow_rate()
-        if pv.missing_bytes and rate > 0:
-            plan.slow_text = self.t("online.slow.note", time=duration_text(pv.missing_bytes / float(rate)))
+        missing = pv.missing_bytes if missing is None else missing
+        if missing and rate > 0:
+            secs = missing / float(rate)
+            speed = getattr(self.fetcher, "transfer_rate", None)
+            speed = speed() if speed else FLOOR_RATE
+            if speed > 0:
+                secs += missing / float(speed)
+            plan.slow_text = self.t("online.slow.note", time=duration_text(secs))
             plan.view.lines.append(plan.slow_text)
+            if secs > SLOW_WARN_SECONDS:                  # an honest word when it is days, not minutes
+                plan.slow_warning = self.t("online.slow.long")
+                plan.view.lines.append(plan.slow_warning)
 
     def online_apply(self, plan, progress=None, cancel=None, mode=None, selection=None, accept_updates=None,
                      delete_removed=None):
@@ -588,6 +676,8 @@ class Launcher(object):
                     self._wire_clearnet(cancel)
                     if self._fetcher_flag("slow_capable"):
                         self.fetcher.set_mode(mode or plan.mode)
+                        if self._fetcher_flag("streams_capable"):
+                            self.fetcher.set_streams(plan.streams if (mode or plan.mode) == "fast" else 1)
                         if rep:
                             kw["waiting"] = lambda left, total: rep("wait", left, total)
                     self.fetcher.fetch_files(plan.pack_dir, plan.wanted_hint,
@@ -598,7 +688,11 @@ class Launcher(object):
                     if got is None:
                         raise
                     # failed stays True: keep for resume
-                    return ImportView(got, self.t, partial=True, lib=self.config.library)
+                    view = ImportView(got, self.t, partial=True, lib=self.config.library)
+                    failed_files = getattr(self.fetcher, "failed", None)
+                    if failed_files:                           # the rest arrived; say which part did not
+                        view.lines.insert(1, self.t("online.files_failed", n=len(failed_files)))
+                    return view
                 if cancel is not None and cancel():                # last chance to stop before anything is imported
                     raise Cancelled()
                 out = ImportView(importer.import_pack(self.config.library, plan.pack_dir, self.anchors(),
@@ -609,6 +703,7 @@ class Launcher(object):
                 failed = False
                 return out
             finally:
+                self.invalidate()
                 self._close_fetcher()
                 self._drop_fetch_dir(failed=failed)
         return self._guard(go)
@@ -713,11 +808,54 @@ class Launcher(object):
         return {"now": self._now} if self._now is not None else {}
 
     # -- library browser ---------------------------------------------------------------------------
+    def _stamp(self):
+        """What identifies the records as they are now: the list of files and the state file (both are replaced on
+        every change libsync makes, so a change made by anything else shows too)."""
+        lib = self.config.library
+        out = [lib]
+        for name in ("manifest.json", "state.json"):
+            try:
+                s = os.stat(state.meta_path(lib, name))
+                out.append((s.st_mtime_ns, s.st_size, s.st_ino))
+            except OSError:
+                out.append(None)
+        return tuple(out)
+
+    def invalidate(self):
+        """Forget the library snapshot (the next read builds it again). Called after every change the launcher makes
+        and by the browser's reload; a change made behind its back to the records is noticed by itself, a file
+        deleted outside the program is noticed from here on."""
+        self._snap = None
+
+    def _snapshot(self):
+        """The library read ONCE and shared by the status, the kept files and the System ids: manifest parsed once,
+        state loaded once, one lstat per managed file. Rebuilt when the records change or invalidate() is called."""
+        stamp = self._stamp()
+        if self._snap is not None and self._snap.stamp == stamp:
+            return self._snap
+        lib = self.config.library
+        snap = _Snapshot(stamp)
+        man, st, live = library.snapshot(lib)
+        if man:
+            snap.man, snap.removed, snap.live = man, st["removed"], live
+            snap.status = library.status_from(man, st, live)
+            snap.system = set(cid for cid, c in man["collections"].items()
+                              if str(c.get("dest", "")).strip("/") == SYSTEM_DEST)
+            in_manifest = set(e["path"] for e in man["files"])
+            for p, e in sorted(live.items()):
+                if p in in_manifest or e[2] in snap.system or p.split("/")[0] == SYSTEM_DEST:
+                    continue
+                snap.kept.append({"path": p, "size": e[1], "status": treemod.KEPT,
+                                  "atomic": bool(man["collections"].get(e[2], {}).get("atomic"))})
+        self._snap = snap
+        return snap
+
     def _status_raw(self):
         if not os.path.isdir(self.config.library):
             return {}
-        status = library.library_status(self.config.library)
-        kept = self._kept_files()
+        snap = self._snapshot()
+        status = dict(snap.status)
+        kept = snap.kept
         if kept:
             status[treemod.KEPT_ID] = {
                 "title": self.t("lib.kept.title"), "type": treemod.KEPT, "lang": self.lang, "atomic": False,
@@ -727,34 +865,24 @@ class Launcher(object):
 
     def _manifest(self):
         try:
-            return library._local_manifest(self.config.library)
+            if not os.path.isdir(self.config.library):
+                return None
+            return self._snapshot().man
         except Exception:
             return None
 
     def _system_ids(self):
         """Collections kept out of the user-facing lists: the one whose dest is System (bridges.json).
         Only a display choice: verify, repair, import, fill packs and the bridge loader still see it."""
-        man = self._manifest()
-        return set(cid for cid, c in (man["collections"] if man else {}).items()
-                   if str(c.get("dest", "")).strip("/") == SYSTEM_DEST)
+        try:
+            return set(self._snapshot().system) if os.path.isdir(self.config.library) else set()
+        except Exception:
+            return set()
 
     def _kept_files(self):
         """Files a partial update kept although the new manifest dropped them: still on the drive and
         recorded as managed, but not in the manifest, so library_status() does not list them."""
-        lib = self.config.library
-        man = self._manifest()
-        if not man:
-            return []
-        in_manifest = set(e["path"] for e in man["files"])
-        hidden = self._system_ids()
-        st = state.load_state(lib)
-        out = []
-        for p, e in sorted(state.live_entries(lib, st).items()):
-            if p in in_manifest or e[2] in hidden or p.split("/")[0] == SYSTEM_DEST:
-                continue
-            out.append({"path": p, "size": e[1], "status": treemod.KEPT,
-                        "atomic": bool(man["collections"].get(e[2], {}).get("atomic"))})
-        return out
+        return list(self._snapshot().kept) if os.path.isdir(self.config.library) else []
 
     def status(self):
         return self._guard(self._status_raw)
@@ -786,11 +914,13 @@ class Launcher(object):
 
     def _true_freed(self, plan):
         """What removing really frees (other copies of the same content go too); falls back to the plan's
-        own number if the library cannot be read."""
-        try:
-            return library.estimate_freed(self.config.library, plan.files, plan.collections)
-        except Exception:
-            return plan.bytes
+        own number if the library cannot be read. Computed once per plan and kept on it (plan.freed)."""
+        if plan.freed is None:
+            try:
+                plan.freed = library.estimate_freed(self.config.library, plan.files, plan.collections)
+            except Exception:
+                return plan.bytes
+        return plan.freed
 
     def confirm_remove_text(self, plan):
         """(title, body) for the confirmation box. Frees space immediately; restorable from a later update."""
@@ -803,31 +933,76 @@ class Launcher(object):
     def confirm_restore_text(self):
         return self.t("lib.restore.title"), self.t("lib.restore.body")
 
-    def apply_remove(self, plan):
-        """Executes a RemovePlan the user has confirmed. Result(bytes freed)."""
+    def apply_remove(self, plan, progress=None):
+        """Executes a RemovePlan the user has confirmed, as one batch (the records are read and written once).
+        progress(fraction|None, text) is called from the worker thread. Result(bytes freed)."""
         def go():
-            freed = 0
-            lib = self.config.library
-            for cid in plan.collections:
-                freed += library.remove_collection(lib, cid)
-            if plan.files:
-                freed += library.remove_files(lib, plan.files)
-            return freed
+            try:
+                return library.remove_batch(self.config.library, plan.files, plan.collections,
+                                            progress=self._reporter(progress))
+            finally:
+                self.invalidate()
         return self._guard(go)
 
     def apply_restore(self, plan):
         def go():
             lib = self.config.library
-            for cid in plan.collections:
-                library.restore_collection(lib, cid)
-            if plan.files:
-                library.restore_files(lib, plan.files)
+            try:
+                if plan.collections:
+                    library.restore_collections(lib, plan.collections)
+                if plan.files:
+                    library.restore_files(lib, plan.files)
+            finally:
+                self.invalidate()
         return self._guard(go)
 
     # -- free up space (suggest only; the user ticks and confirms) ---------------------------------------
     def free_up_suggestions(self, shortfall=0):
         return self._guard(lambda: treemod.free_up_suggestions(self._status_raw(), self.lang, shortfall,
                                                                hide=self._system_ids()))
+
+    def free_up_tree(self, shortfall=0):
+        """Result(FreeUpTree): the Free up space window's lines (see tree.FreeUpTree). Reads the shared snapshot."""
+        def go():
+            status = self._status_raw()
+            hide = self._system_ids()
+            roots = treemod.build_tree(status, self.lang, hide=hide)
+            items = treemod.free_up_suggestions(status, self.lang, shortfall, hide=hide)
+            return treemod.FreeUpTree(roots, items, shortfall)
+        return self._guard(go)
+
+    def free_up_row(self, tree, node):
+        """(label, size text, status text, tick state) of a line of the Free up space window."""
+        label = node.label
+        if node.kind == "collection":
+            label = "%s  (%s)" % (label, self.type_label(node.ctype))
+            if node.atomic:
+                label += "  " + self.t("free.whole")
+        return label, self.t.size(tree.removable(node)), self.status_label(node.status), tree.state(node)
+
+    def free_up_summary(self, tree):
+        """(text, fraction 0..1, enough) for the footer: the ticked size against what is needed (the shortfall when
+        the window was opened from an out-of-space screen, else against everything that could be removed)."""
+        ticked = tree.ticked_bytes()
+        need = tree.shortfall
+        if need:
+            text = self.t("free.ticked.of", size=self.t.size(ticked), short=self.t.size(need))
+            enough = ticked >= need
+            frac = min(1.0, ticked / float(need))
+        else:
+            text, enough = self.t("free.ticked", size=self.t.size(ticked)), False
+            frac = min(1.0, ticked / float(tree.total_bytes)) if tree.total_bytes else 0.0
+        if enough:
+            text += "  " + self.t("free.enough")
+        return text, frac, enough
+
+    def confirm_free_up_plan_text(self, plan):
+        """(title, body) for the confirmation in the Free up space window: whole sets only say 'sets'; with single
+        files in it, the Library's text. The size is the plan's true number (computed once, kept on the plan)."""
+        if plan.files:
+            return self.confirm_remove_text(plan)
+        return self.t("lib.remove.title"), self.t("free.confirm.body", n=len(plan.collections),
+                                                  size=self.t.size(self._true_freed(plan)))
 
     def confirm_free_up_text(self, items):
         total = sum(i.bytes for i in items)
@@ -888,7 +1063,10 @@ class Launcher(object):
     def repair_drive(self, view):
         """Executes the repair the user confirmed. Result(list of lines)."""
         def go():
-            res = check.repair_library(self.config.library, view.report)
+            try:
+                res = check.repair_library(self.config.library, view.report)
+            finally:
+                self.invalidate()
             lines = [self.t("check.fixed")]
             if res.skipped:
                 lines.append(self.t("check.fixed.skipped", n=len(res.skipped)))
@@ -953,9 +1131,16 @@ class CheckOptions(object):
         raise KeyError(key)
 
 
+SLOW_WARN_SECONDS = 24 * 3600      # a slow-mode estimate above this gets the "more than a day" line
+
+
 def duration_text(seconds):
-    """'12 min' or '3 h 05 min' (the same in both languages; at least a minute)."""
+    """'12 min', '3 h 05 min' or '2 d 5 h' (the same in both languages; at least a minute). From a day on only
+    days and hours are shown: minutes mean nothing in an estimate that long."""
     mins = max(1, int(round(seconds / 60.0)))
+    if mins >= 24 * 60:
+        hours = int(round(mins / 60.0))
+        return "%d d %d h" % (hours // 24, hours % 24)
     return "%d min" % mins if mins < 60 else "%d h %02d min" % (mins // 60, mins % 60)
 
 
@@ -981,6 +1166,8 @@ class OnlinePlan(object):
         self.pack_dir, self.view = pack_dir, view
         self.notice = None             # a NoticeView to show before the preview, or None
         self.mode, self.can_choose_mode, self.slow_text = "fast", False, ""   # see Launcher._offer_modes
+        self.can_choose_streams, self.streams, self.streams_text = False, 1, ""   # parallel streams (Normal mode only)
+        self.slow_warning = ""         # one more line when the slow estimate is over a day
         self.backup = False            # the update is coming from a backup server (see _endpoint_lines)
         self.wanted_hint = None        # None = "everything the pack's manifest needs"; see report
         self.manifest = None           # the list of files to choose from, or None

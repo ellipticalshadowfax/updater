@@ -6,7 +6,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from . import icons, tree as treemod
-from .model import CancelToken, find_packs
+from .errors_map import describe_error
+from .model import CancelToken, Result, find_packs
 
 BIG = ("Segoe UI", 16, "bold")
 MID = ("Segoe UI", 12)
@@ -48,9 +49,15 @@ class App(object):
         win.protocol("WM_DELETE_WINDOW", lambda: None)          # no closing mid-write
         label = ttk.Label(win, text=message or self.t("common.working"), font=MID, padding=20, wraplength=360)
         label.pack()
+        status = ttk.Label(win, text=self.t("progress.starting") if message else "", padding=(20, 0, 20, 10), wraplength=360)
+        if message:                                             # headline stays; the status line says what is happening
+            status.pack()
+        else:
+            status = label
         bar = ttk.Progressbar(win, mode="indeterminate", length=320, maximum=1000)
         bar.pack(padx=20, pady=(0, 20))
         bar.start(12)
+        state = {"det": False, "stopping": False}
         token = CancelToken() if cancel_body else None
         if token:
             btn = ttk.Button(win, text=self.t("common.cancel"))
@@ -62,19 +69,36 @@ class App(object):
                 token.set()
                 btn.config(state="disabled")
                 state["stopping"] = True
-                label.config(text=self.t("cancel.stopping"))
+                status.config(text=self.t("cancel.stopping"))
             btn.config(command=stop)
-        win.grab_set()
+        win.update_idletasks()
+        try:
+            win.wait_visibility()                               # grab_set fails on a window not yet mapped (X11)
+            win.grab_set()
+        except tk.TclError:
+            pass                                                # no grab: the pop-up still works, just not modal
         q = queue.Queue()
         latest = {"v": None}                                    # worker writes, Tk thread reads
-        state = {"det": False, "stopping": False}
 
         def report(frac, text):
             latest["v"] = (frac, text)
         extra = (token,) if token else ()
-        threading.Thread(target=lambda: q.put(fn(*((report,) if progress else ()) + extra)), daemon=True).start()
+
+        def work():
+            try:
+                out = fn(*((report,) if progress else ()) + extra)
+            except Exception as e:                              # the window must never wait for a worker that died
+                out = Result(error=describe_error(e, self.t))
+            q.put(out)
+        threading.Thread(target=work, daemon=True).start()
 
         def poll():
+            try:
+                alive = win.winfo_exists()
+            except tk.TclError:                                 # the application is gone: nothing to update or call
+                return
+            if not alive:
+                return
             ask = self.m.broker.take()
             if ask is not None and ask.kind == "selfupdate":    # a newer program: ask before downloading
                 ask.answer(self.ask_selfupdate(ask.host, win))
@@ -86,7 +110,7 @@ class App(object):
                 v = latest["v"]
                 if v is not None and not state["stopping"]:
                     frac, text = v
-                    label.config(text=text)
+                    status.config(text=text)
                     if frac is None and state["det"]:
                         bar.config(mode="indeterminate")
                         bar.start(12)
@@ -140,9 +164,37 @@ class App(object):
         self.root.destroy()
         return True
 
-    def message(self, lines, icon="ok", title=None, parent=None, buttons=None, choice=None):
-        """Modal picture + text box. buttons: [(label, value)]; returns the clicked value.
-        choice: (tk.StringVar, [(label, value)]) adds radio buttons above the buttons; read the variable afterwards."""
+    MESSAGE_LINES = 15           # a message with more lines than this scrolls (a Text, like the report window)
+
+    def streams_row(self, parent, plan, mode_var):
+        """The number of streams (1, 2 or 4) and one plain line about them, in `parent`, shown only while the mode
+        variable says Normal (fast). Returns the IntVar; the caller copies it to plan.streams when the user goes on."""
+        var = tk.IntVar(value=plan.streams)
+        box = ttk.Frame(parent)
+
+        def row():
+            ttk.Label(box, text=self.t("online.streams.label")).pack(side="left")
+            for n in (1, 2, 4):
+                ttk.Radiobutton(box, text=str(n), variable=var, value=n).pack(side="left", padx=(8, 0))
+        row()
+        note = ttk.Label(parent, text=plan.streams_text, font=SMALL, wraplength=380, justify="left")
+
+        def show(*_a):
+            if mode_var.get() == "fast":
+                box.pack(anchor="w")
+                note.pack(anchor="w", pady=(2, 0))
+            else:
+                box.pack_forget()
+                note.pack_forget()
+        mode_var.trace_add("write", show)
+        show()
+        return var
+
+    def message(self, lines, icon="ok", title=None, parent=None, buttons=None, choice=None, extra=None):
+        """Modal picture + text box. buttons: [(label, value)]; returns the clicked value. More than MESSAGE_LINES
+        lines of text (a fill report with a line per collection, a long list) are shown scrollable.
+        choice: (tk.StringVar, [(label, value)]) adds radio buttons above the buttons; read the variable afterwards.
+        extra: a function that gets a frame (below the choice) and adds more controls to it."""
         win = tk.Toplevel(parent or self.root)
         win.title(title or self.t("app.title"))
         win.transient(parent or self.root)
@@ -153,8 +205,24 @@ class App(object):
         if isinstance(lines, str):
             lines = [lines]
         ttk.Label(body, text=lines[0], font=BIG, wraplength=380, justify="left").grid(row=0, column=1, sticky="w")
-        ttk.Label(body, text="\n".join(lines[1:]), font=MID, wraplength=380, justify="left").grid(
-            row=1, column=1, sticky="nw", pady=(8, 0))
+        rest = [x for line in lines[1:] for x in str(line).split("\n")]
+        if sum(1 + len(x) // 55 for x in rest) > self.MESSAGE_LINES:     # a long report: scroll it, so the buttons stay on screen
+            box = ttk.Frame(body)
+            box.grid(row=1, column=1, sticky="nsew", pady=(8, 0))
+            text = tk.Text(box, wrap="word", font=MID, width=48, height=self.MESSAGE_LINES, padx=6, pady=4,
+                           borderwidth=0, background=self.root.cget("bg"))
+            sb = ttk.Scrollbar(box, command=text.yview)
+            text.configure(yscrollcommand=sb.set)
+            sb.pack(side="right", fill="y")
+            text.pack(side="left", fill="both", expand=True)
+            text.insert("1.0", "\n".join(rest))
+            text.config(state="disabled")
+            win.minsize(520, 360)
+            body.grid_rowconfigure(1, weight=1)
+            body.grid_columnconfigure(1, weight=1)
+        else:
+            ttk.Label(body, text="\n".join(lines[1:]), font=MID, wraplength=380, justify="left").grid(
+                row=1, column=1, sticky="nw", pady=(8, 0))
         row = 2
         if choice:
             var, options = choice
@@ -162,6 +230,11 @@ class App(object):
             box.grid(row=row, column=0, columnspan=2, pady=(12, 0), sticky="w")
             for label, v in options:
                 ttk.Radiobutton(box, text=label, variable=var, value=v).pack(side="left", padx=(0, 16))
+            row += 1
+        if extra:
+            more = ttk.Frame(body)
+            more.grid(row=row, column=0, columnspan=2, pady=(8, 0), sticky="w")
+            extra(more)
             row += 1
         bar = ttk.Frame(body)
         bar.grid(row=row, column=0, columnspan=2, pady=(16, 0), sticky="e")
@@ -286,13 +359,16 @@ class App(object):
         if not r.ok:
             self.show_error(r.error)
             return
-        accept = delete = None
         if r.value.needs_review:
-            choices = self.ask_changes(r.value, pack, None, online=False,
-                                       free_then=lambda: self.import_from(pack))
-            if choices is None:
-                return
-            accept, delete = choices
+            self.ask_changes(r.value, pack, None, online=False, free_then=lambda: self.import_from(pack),
+                             done=lambda choices: self.apply_import(pack, choices))
+            return
+        self.apply_import(pack, (None, None))
+
+    def apply_import(self, pack, choices):
+        if choices is None:
+            return
+        accept, delete = choices
         self.run_task(lambda rep: self.m.run_import(pack, progress=rep, accept_updates=accept, delete_removed=delete),
                       self.after_import, progress=True)
 
@@ -316,7 +392,7 @@ class App(object):
             else:
                 break
         self.build_home()
-        self.show_notice(self.m.pending_notice())
+        self.show_pending_notice()
 
     def show_report(self, path):
         """The change report (_Removed/WHAT CHANGED.txt) in a read-only window; waits until it is closed. Text only:
@@ -340,37 +416,56 @@ class App(object):
         self.root.wait_window(win)
 
     # ---- the change screens: Updates, Removed; the Moved list comes after the apply --------------
-    def ask_changes(self, cs, pack, selection, online, free_then=None):
-        """Show the Updates screen and then the Removed screen when they have lines. Returns (accept_updates,
-        delete_removed) for the apply, or None when the user cancelled (nothing was changed). Unticking updates can
-        make a download fit; deleting always asks first."""
-        if cs.updates.items:
-            while True:
-                if ChangeWindow(self, cs.updates).run() != "go":
-                    return None
-                fit = self.m.check_choices(pack, selection, cs, online)
-                if not fit.ok:
-                    self.show_error(fit.error)
-                    return None
-                pv = fit.value
-                if pv.fits:
-                    break
-                v = self.message([self.t("err.space.title"), self.t("changes.updates.nofit", short=self.t.size(pv.shortfall))],
-                                 "nospace", buttons=[(self.t("import.free_up"), "free"), (self.t("common.back"), "back")])
-                if v == "free":
-                    self.free_up_flow(pv.shortfall, then=free_then or self.on_update)
-                    return None
-        if cs.removed.items:
-            while True:
+    def ask_changes(self, cs, pack, selection, online, free_then=None, done=None):
+        """Show the Updates screen and then the Removed screen when they have lines. done(choices) is called on the Tk
+        thread with (accept_updates, delete_removed) for the apply, or None when the user cancelled (nothing was
+        changed). Unticking updates can make a download fit; deleting always asks first. The fit check reads the
+        library, so it runs on a worker thread behind a status window (the window stays responsive)."""
+        def finish(ok):
+            if done is not None:
+                done((cs.accept_updates(), cs.delete_removed()) if ok else None)
+
+        def removed():
+            while cs.removed.items:
                 if ChangeWindow(self, cs.removed).run() != "go":
-                    return None
+                    return finish(False)
                 ask = self.m.delete_removed_text(cs)
                 if ask is None:
                     break
                 title, body, yes = ask
                 if self.message([title, body], "warn", buttons=[(yes, "yes"), (self.t("common.back"), "back")]) == "yes":
                     break
-        return cs.accept_updates(), cs.delete_removed()
+            finish(True)
+
+        def checked(fit):
+            if not fit.ok:
+                self.show_error(fit.error)
+                return finish(False)
+            pv = fit.value
+            if pv.fits:
+                return removed()
+            v = self.message([self.t("err.space.title"), self.t("changes.updates.nofit", short=self.t.size(pv.shortfall))],
+                             "nospace", buttons=[(self.t("import.free_up"), "free"), (self.t("common.back"), "back")])
+            if v == "free":
+                self.free_up_flow(pv.shortfall, then=free_then or self.on_update)
+                return finish(False)
+            updates()
+
+        def updates():
+            if ChangeWindow(self, cs.updates).run() != "go":
+                return finish(False)
+            self.run_task(lambda rep: self.m.check_choices(pack, selection, cs, online, progress=rep), checked,
+                          self.t("changes.updates.checking"), progress=True)
+
+        if cs.updates.items:
+            updates()
+        else:
+            removed()
+
+    def show_pending_notice(self):
+        """The notice stored on the drive, if any, unseen. Reading it walks the library's records (about 0.3 s at 10k
+        files), so it runs on a worker thread; a failed read shows nothing."""
+        self.run_task(lambda: Result(self.m.pending_notice()), lambda r: self.show_notice(r.value if r.ok else None))
 
     def show_notice(self, notice, parent=None):
         """A notice from the publisher: plain text in a window of its own. Got it records it as seen on the drive;
@@ -392,7 +487,7 @@ class App(object):
         if not r.ok:
             self.show_error(r.error)
             if r.error.key != "stopped":
-                self.show_notice(self.m.pending_notice())      # no network: the notice stored on the drive
+                self.show_pending_notice()                     # no network: the notice stored on the drive
             return
         plan, pv = r.value, r.value.view
         self.show_notice(plan.notice)                          # before any download is offered
@@ -417,11 +512,20 @@ class App(object):
         self.show_online_plan(plan)
 
     def show_online_plan(self, plan):
-        pv = plan.view
-        cat = self.m.catalogue_view(plan)
-        if cat is not None:                                    # the chooser replaces the one-line preview
-            ChooserWindow(self, cat, plan)
+        self.run_task(lambda: self.m.catalogue(plan), lambda r: self.after_catalogue(r, plan))
+
+    def after_catalogue(self, r, plan):
+        if not r.ok:
+            self.show_error(r.error)
+            self.m.online_cancel(plan)
             return
+        if r.value is not None:                                # the chooser replaces the one-line preview
+            ChooserWindow(self, r.value, plan)
+            return
+        self.show_plain_plan(plan)
+
+    def show_plain_plan(self, plan):
+        pv = plan.view
         buttons = [(self.t("common.cancel"), "cancel")]
         if pv.can_import:
             buttons.insert(0, (self.t("online.go"), "go"))
@@ -430,10 +534,16 @@ class App(object):
         var, choice = tk.StringVar(value=plan.mode), None            # per update; nothing is saved anywhere
         if plan.can_choose_mode and pv.can_import:
             choice = (var, [(self.t("online.mode.normal"), "fast"), (self.t("online.mode.slow"), "slow")])
+        sv = {}
+        extra = None
+        if choice and plan.can_choose_streams:
+            extra = lambda frame: sv.setdefault("v", self.streams_row(frame, plan, var))
         v = self.message(pv.lines, "ok" if pv.can_import or pv.nothing_to_do else "nospace", buttons=buttons,
-                         choice=choice)
+                         choice=choice, extra=extra)
         if v == "go":
             mode = var.get() if choice else None
+            if "v" in sv:
+                plan.streams = sv["v"].get()
             self.run_task(lambda rep, cancel: self.m.online_apply(plan, progress=rep, cancel=cancel, mode=mode),
                           self.after_import, self.t("online.downloading"), progress=True,
                           cancel_body="cancel.online.body")
@@ -452,13 +562,17 @@ class App(object):
             self.show_error(r.error)
             self.m.online_cancel(plan)
             return
-        accept = delete = None
         if r.value.needs_review:
-            choices = self.ask_changes(r.value, plan.pack_dir, selection, online=True)
-            if choices is None:
-                self.m.online_cancel(plan)                      # nothing was saved or changed
-                return
-            accept, delete = choices
+            self.ask_changes(r.value, plan.pack_dir, selection, online=True,
+                             done=lambda choices: self.apply_online(plan, selection, mode, choices))
+            return
+        self.apply_online(plan, selection, mode, (None, None))
+
+    def apply_online(self, plan, selection, mode, choices):
+        if choices is None:
+            self.m.online_cancel(plan)                          # nothing was saved or changed
+            return
+        accept, delete = choices
         self.run_task(lambda rep, cancel: self.m.online_apply(plan, progress=rep, cancel=cancel, mode=mode,
                                                                selection=selection, accept_updates=accept,
                                                                delete_removed=delete),
@@ -484,11 +598,14 @@ class App(object):
                 from tkinter import simpledialog
                 gb = simpledialog.askfloat(self.t("app.title"), self.t("share.req_gb"), minvalue=0, parent=self.root)
                 if gb is not None:
-                    r = self.m.make_request(out, max_gb=gb)
-                    if r.ok:
-                        self.message(self.t("share.req_done"), "ok")
-                    else:
-                        self.show_error(r.error)
+                    self.run_task(lambda: self.m.make_request(out, max_gb=gb), self.after_make_request,
+                                  self.t("share.working"))
+
+    def after_make_request(self, r):
+        if r.ok:
+            self.message(self.t("share.req_done"), "ok")
+        else:
+            self.show_error(r.error)
 
     def after_fill_preview(self, r, req, out):
         if not r.ok:
@@ -512,62 +629,19 @@ class App(object):
 
     # ---- free up space ---------------------------------------------------------------------------------
     def free_up_flow(self, shortfall=0, then=None):
-        r = self.m.free_up_suggestions(shortfall)
+        """The Free up space window. shortfall: bytes still missing (from an out-of-space screen), 0 from the Library.
+        then: called after something was removed (and the home screen redrawn)."""
+        self.run_task(lambda: self.m.free_up_tree(shortfall), lambda r: self.after_free_tree(r, then),
+                      self.t("free.loading"))
+
+    def after_free_tree(self, r, then):
         if not r.ok:
             self.show_error(r.error)
             return
-        items = r.value
-        if not items:
+        if not r.value.roots:
             self.message(self.t("free.nothing"), "warn")
             return
-        win = tk.Toplevel(self.root)
-        win.title(self.t("free.title"))
-        win.transient(self.root)
-        ttk.Label(win, text=self.t("free.intro"), font=MID, wraplength=460, padding=12).pack()
-        if shortfall:
-            ttk.Label(win, text=self.t("free.need", short=self.t.size(shortfall)), font=BIG).pack()
-        vars_ = []
-        box = ttk.Frame(win, padding=12)
-        box.pack(fill="both", expand=True)
-        total = ttk.Label(win, text="", font=MID, padding=8)
-        total.pack()
-
-        def refresh(*_a):
-            n = sum(i.bytes for i, v in zip(items, vars_) if v.get())
-            msg = self.t("free.selected", size=self.t.size(n))
-            if shortfall and n >= shortfall:
-                msg += "  " + self.t("free.enough")
-            total.config(text=msg)
-        for it in items:
-            v = tk.BooleanVar(value=False)            # never pre-ticked: the user decides
-            v.trace_add("write", refresh)
-            vars_.append(v)
-            label = "%s  -  %s  -  %s%s" % (self.m.type_label(it.ctype), it.title, self.t.size(it.bytes),
-                                            "  " + self.t("free.whole") if it.atomic else "")
-            ttk.Checkbutton(box, text=label, variable=v).pack(anchor="w", pady=2)
-        refresh()
-        bar = ttk.Frame(win, padding=12)
-        bar.pack()
-
-        def go():
-            chosen = [i for i, v in zip(items, vars_) if v.get()]
-            if not chosen:
-                return
-            title, body = self.m.confirm_free_up_text(chosen)
-            if not messagebox.askyesno(title, body, parent=win):
-                return
-            res = self.m.apply_free_up(chosen)
-            win.destroy()
-            if res.ok:
-                self.message(self.t("free.done", size=self.t.size(res.value)), "ok")
-                self.build_home()
-                if then:
-                    then()
-            else:
-                self.show_error(res.error)
-        ttk.Button(bar, text=self.t("lib.remove"), command=go).pack(side="left", padx=6)
-        ttk.Button(bar, text=self.t("common.cancel"), command=win.destroy).pack(side="left", padx=6)
-        win.grab_set()
+        FreeUpWindow(self, r.value, then)
 
     # ---- library browser ---------------------------------------------------------------------------------
     def on_library(self):
@@ -575,7 +649,9 @@ class App(object):
 
     # ---- check my drive (only ever started by the user) --------------------------------------------------
     def on_check(self):
-        r = self.m.check_options()
+        self.run_task(lambda: self.m.check_options(), self.after_check_options)
+
+    def after_check_options(self, r):
         if not r.ok:
             self.show_error(r.error)
             return
@@ -639,6 +715,7 @@ class App(object):
 class LibraryWindow(object):
     def __init__(self, app):
         self.app, self.m = app, app.m
+        self.nodes, self.note = {}, ""          # note: what the last remove / restore said (kept when the list redraws)
         self.win = tk.Toplevel(app.root)
         self.win.title(self.m.t("lib.title"))
         self.win.geometry("760x540")
@@ -666,8 +743,14 @@ class LibraryWindow(object):
         self.reload()
 
     def reload(self):
+        """Read the library again (on a worker thread; the list is drawn when it arrives)."""
+        self.m.invalidate()
+        self.app.run_task(lambda: self.m.browse(), self.loaded, self.m.t("free.loading"), parent=self.win)
+
+    def loaded(self, r):
+        if not self.win.winfo_exists():
+            return
         self.tv.delete(*self.tv.get_children())
-        r = self.m.browse()
         if not r.ok:
             self.app.show_error(r.error, parent=self.win)
             return
@@ -676,6 +759,8 @@ class LibraryWindow(object):
             self.info.config(text=self.m.t("lib.empty"))
         for root in r.value:
             self.insert("", root)
+        if self.note:
+            self.info.config(text=self.note)
 
     def insert(self, parent, node):
         self.nodes[node.id] = node
@@ -698,6 +783,8 @@ class LibraryWindow(object):
 
     def on_select(self, _e):
         sel = self.selected()
+        if sel:
+            self.note = ""
         if len(sel) == 1 and sel[0].kind == "collection":
             self.info.config(text=self.m.collection_totals(sel[0]) + (
                 "  " + self.m.t("lib.atomic_note") if sel[0].atomic else ""))
@@ -706,21 +793,31 @@ class LibraryWindow(object):
         elif sel and sel[0].status == treemod.KEPT:
             self.info.config(text=self.m.t("lib.kept.note"))
         else:
-            self.info.config(text="")
+            self.info.config(text="" if sel else self.note)
 
     def remove(self):
         sel = self.selected()
         if not sel:
             return self.info.config(text=self.m.t("lib.select_first"))
-        plan = self.m.plan_remove(sel)
+        self.app.run_task(lambda: self.m.plan_remove(sel), self.after_plan, self.m.t("free.estimating"),
+                          parent=self.win)
+
+    def after_plan(self, plan):
+        if isinstance(plan, Result):                          # the estimate could not even start
+            self.app.show_error(plan.error, parent=self.win)
+            return
         if plan.empty:
             return self.info.config(text=self.m.t(plan.blocked))
         title, body = self.m.confirm_remove_text(plan)
         if not messagebox.askyesno(title, body, parent=self.win):
             return
-        r = self.m.apply_remove(plan)
+        self.app.run_task(lambda rep: self.m.apply_remove(plan, progress=rep), self.after_remove,
+                          self.m.t("free.removing"), parent=self.win, progress=True)
+
+    def after_remove(self, r):
         if r.ok:
-            self.info.config(text=self.m.t("lib.remove.done", size=self.m.t.size(r.value)))
+            self.note = self.m.t("lib.remove.done", size=self.m.t.size(r.value))
+            self.info.config(text=self.note)
             self.reload()
             self.app.build_home()
         else:
@@ -736,15 +833,130 @@ class LibraryWindow(object):
         title, body = self.m.confirm_restore_text()
         if not messagebox.askyesno(title, body, parent=self.win):
             return
-        r = self.m.apply_restore(plan)
+        self.app.run_task(lambda: self.m.apply_restore(plan), self.after_restore, parent=self.win)
+
+    def after_restore(self, r):
         if r.ok:
-            self.info.config(text=self.m.t("lib.restore.done"))
+            self.note = self.m.t("lib.restore.done")
+            self.info.config(text=self.note)
             self.reload()
         else:
             self.app.show_error(r.error, parent=self.win)
 
 
-class ChooserWindow(object):
+class TickTree(object):
+    """What the Chooser and the Free up space windows share: a Treeview with a tick column, groups that fill in when
+    opened (a stub row stands in until then), a 'more' line for long groups, a name search that waits 250 ms after the
+    last key, and row refreshes that only touch the lines that changed. The window provides self.tv, self.win,
+    self.query (a StringVar), self.TICK, fill_roots() and the hooks row_values(node) -> (text, values), has_kids(node),
+    kids(node), more_nodes(parent) and flip(node). Nodes have .id, .kind ('more' for the more line) and .parent."""
+
+    def init_rows(self):
+        self.nodes, self._kids, self._vals = {}, {}, {}
+        self.searching, self._after = False, None
+
+    def clear_rows(self):
+        self.tv.delete(*self.tv.get_children())
+        self.nodes, self._kids, self._vals = {}, {}, {}
+
+    # -- drawing -----------------------------------------------------------------------------------------
+    def put(self, parent, node):
+        row = self.row_values(node)
+        self.nodes[node.id] = node
+        self._vals[node.id] = row
+        self._kids.setdefault(parent, []).append(node.id)
+        self.tv.insert(parent, "end", iid=node.id, text=row[0], open=False, values=row[1])
+        if self.has_kids(node):
+            self.tv.insert(node.id, "end", iid=node.id + " //stub")      # lazy: filled when opened
+
+    def refresh_rows(self, node=None):
+        """Redraw the lines whose text changed: all of them, or (after a click on `node`) the node, the lines above it
+        and the lines below it that are on screen. Lines whose values did not change are not touched."""
+        if node is None or self.searching:                  # search results stand apart from their groups
+            ids = list(self.nodes)
+        else:
+            ids, n = [], node
+            while n is not None:
+                ids.append(n.id)
+                n = n.parent
+            stack = [node.id]
+            while stack:
+                for k in self._kids.get(stack.pop(), ()):
+                    ids.append(k)
+                    stack.append(k)
+        for iid in ids:
+            n = self.nodes.get(iid)
+            if n is None:
+                continue
+            row = self.row_values(n)
+            if self._vals.get(iid) != row and self.tv.exists(iid):
+                self._vals[iid] = row
+                self.tv.item(iid, text=row[0], values=row[1])
+
+    # -- events ------------------------------------------------------------------------------------------
+    def current(self):
+        return self.nodes.get(self.tv.focus())
+
+    def on_open(self, _e):
+        node = self.current()
+        if node is None:
+            return
+        stub = node.id + " //stub"
+        if self.tv.exists(stub):
+            self.tv.delete(stub)
+            for c in self.kids(node):
+                self.put(node.id, c)
+
+    def on_space(self, _e):
+        node = self.current()
+        if node is not None and node.kind != "more":
+            self.flip(node)
+        return "break"
+
+    def on_click(self, e):
+        if self.tv.identify_region(e.x, e.y) == "cell" and self.tv.identify_column(e.x) == "#1":
+            iid = self.tv.identify_row(e.y)
+            node = self.nodes.get(iid)
+            if node is not None and node.kind != "more":
+                self.tv.focus(iid)
+                self.flip(node)
+                return "break"
+
+    def on_double(self, _e):
+        node = self.current()
+        if node is None:
+            return
+        if node.kind == "more":
+            parent = node.parent
+            self.tv.delete(node.id)
+            self.nodes.pop(node.id, None)
+            self._vals.pop(node.id, None)
+            if node.id in self._kids.get(parent.id, ()):
+                self._kids[parent.id].remove(node.id)
+            for c in self.more_nodes(parent):
+                self.put(parent.id, c)
+        elif node.kind == "file":
+            self.flip(node)
+        elif self.tv.item(node.id, "open") in (True, 1, "1"):
+            self.tv.item(node.id, open=False)
+        else:
+            self.tv.item(node.id, open=True)
+            self.on_open(None)
+
+    def on_query(self, *_a):
+        if self._after is not None:
+            self.win.after_cancel(self._after)
+        self._after = self.win.after(250, self.apply_query)
+
+    def apply_query(self):
+        if self._after is not None:
+            self.win.after_cancel(self._after)
+            self._after = None
+        self.searching = bool(self.query.get().strip())
+        self.fill_roots()
+
+
+class ChooserWindow(TickTree):
     """What to download: a lazy tree with tick boxes, a name search, a file-type list and the fits/does-not-fit bar.
     All decisions are the Chooser's (launcher/chooser.py); this only draws them. Groups start closed and build their
     lines when opened. Tested through the model tests and, where Tk exists, the smoke test; not run on Windows here."""
@@ -754,7 +966,7 @@ class ChooserWindow(object):
     def __init__(self, app, chooser, plan):
         self.app, self.ch, self.plan, self.m = app, chooser, plan, app.m
         t = self.t = self.m.t
-        self.nodes, self.searching, self._after = {}, False, None
+        self.init_rows()
         self.win = win = tk.Toplevel(app.root)
         win.title(t("chooser.title"))
         win.geometry("860x660")
@@ -813,9 +1025,14 @@ class ChooserWindow(object):
         self.bar = ttk.Progressbar(foot, mode="determinate", maximum=1000, length=600)
         self.bar.pack(fill="x", pady=4)
         ttk.Label(foot, text=t("chooser.privacy"), font=SMALL, wraplength=800, justify="left").pack(fill="x")
+        self.mode = tk.StringVar(value=plan.mode)
+        self.streams_var = None
+        if plan.can_choose_mode and plan.can_choose_streams:
+            sf = ttk.Frame(foot)
+            sf.pack(fill="x", pady=(6, 0))
+            self.streams_var = self.app.streams_row(sf, plan, self.mode)
         buttons = ttk.Frame(foot)
         buttons.pack(fill="x", pady=(8, 0))
-        self.mode = tk.StringVar(value=plan.mode)
         if plan.can_choose_mode:
             for label, v in ((t("online.mode.normal"), "fast"), (t("online.mode.slow"), "slow")):
                 ttk.Radiobutton(buttons, text=label, variable=self.mode, value=v).pack(side="left", padx=(0, 12))
@@ -830,17 +1047,21 @@ class ChooserWindow(object):
         self.entry.focus_set()
 
     # -- drawing ---------------------------------------------------------------------------------------
-    def put(self, parent, node):
+    def row_values(self, node):
         row = self.ch.row(node)
-        self.nodes[node.id] = node
-        self.tv.insert(parent, "end", iid=node.id, text=row.label, open=False,
-                       values=(self.TICK[row.state] if node.kind != "more" else "", row.size, row.have, row.status))
-        if self.ch.has_children(node):
-            self.tv.insert(node.id, "end", iid=node.id + " //stub")      # lazy: filled when opened
+        return row.label, (self.TICK[row.state] if node.kind != "more" else "", row.size, row.have, row.status)
+
+    def has_kids(self, node):
+        return self.ch.has_children(node)
+
+    def kids(self, node):
+        return self.ch.children(node)
+
+    def more_nodes(self, parent):
+        return self.ch.more(parent)
 
     def fill_roots(self):
-        self.tv.delete(*self.tv.get_children())
-        self.nodes = {}
+        self.clear_rows()
         if self.searching:
             found, total = self.ch.search(self.query.get())
             for n in found:
@@ -862,13 +1083,6 @@ class ChooserWindow(object):
             self.tv.focus(kids[0])
             self.tv.selection_set(kids[0])
 
-    def refresh_rows(self):
-        for iid, node in self.nodes.items():
-            if self.tv.exists(iid):
-                row = self.ch.row(node)
-                self.tv.item(iid, text=row.label,
-                             values=(self.TICK[row.state] if node.kind != "more" else "", row.size, row.have, row.status))
-
     def update_fit(self):
         fit = self.ch.fit()
         self.fit_text.config(text=fit.text)
@@ -880,69 +1094,10 @@ class ChooserWindow(object):
             self.free_btn.pack_forget()
 
     # -- events ----------------------------------------------------------------------------------------
-    def current(self):
-        iid = self.tv.focus()
-        return self.nodes.get(iid)
-
-    def on_open(self, _e):
-        node = self.current()
-        if node is None:
-            return
-        stub = node.id + " //stub"
-        if self.tv.exists(stub):
-            self.tv.delete(stub)
-            for c in self.ch.children(node):
-                self.put(node.id, c)
-
-    def on_space(self, _e):
-        node = self.current()
-        if node is not None and node.kind != "more":
-            self.flip(node)
-        return "break"
-
-    def on_click(self, e):
-        if self.tv.identify_region(e.x, e.y) == "cell" and self.tv.identify_column(e.x) == "#1":
-            iid = self.tv.identify_row(e.y)
-            node = self.nodes.get(iid)
-            if node is not None and node.kind != "more":
-                self.tv.focus(iid)
-                self.flip(node)
-                return "break"
-
-    def on_double(self, _e):
-        node = self.current()
-        if node is None:
-            return
-        if node.kind == "more":
-            parent = node.parent
-            self.tv.delete(node.id)
-            self.nodes.pop(node.id, None)
-            for c in self.ch.more(parent):
-                self.put(parent.id, c)
-        elif node.kind == "file":
-            self.flip(node)
-        elif self.tv.item(node.id, "open") in (True, 1, "1"):
-            self.tv.item(node.id, open=False)
-        else:
-            self.tv.item(node.id, open=True)
-            self.on_open(None)
-
     def flip(self, node):
         self.ch.toggle(node)
-        self.refresh_rows()
+        self.refresh_rows(node)
         self.update_fit()
-
-    def on_query(self, *_a):
-        if self._after is not None:
-            self.win.after_cancel(self._after)
-        self._after = self.win.after(250, self.apply_query)
-
-    def apply_query(self):
-        if self._after is not None:
-            self.win.after_cancel(self._after)
-            self._after = None
-        self.searching = bool(self.query.get().strip())
-        self.fill_roots()
 
     def on_type(self, _e):
         self.ch.set_filter(self.types[self.type_box.current()][0])
@@ -974,12 +1129,196 @@ class ChooserWindow(object):
 
     def go(self):
         sel, mode = self.ch.selection(), (self.mode.get() if self.plan.can_choose_mode else None)
+        if self.streams_var is not None:
+            self.plan.streams = self.streams_var.get()
         self.close()
         self.app.start_download(self.plan, sel, mode)
 
     def cancel(self):
         self.close()
         self.m.online_cancel(self.plan)
+
+
+class FreeUpWindow(TickTree):
+    """Free up space: a resizable window like the chooser's. Collections (the publisher's dropped files first, then
+    video, audio, data, books; biggest first) open into folders and files, each with a tick box (and a partial tick up
+    the chain), a size and a status; a name search; the size ticked so far against what is needed, with the buttons
+    always in view. Nothing starts ticked. What goes is tree.plan_remove of the ticked lines, after a confirmation.
+    All decisions are the FreeUpTree's (launcher/tree.py) and the model's; this only draws them."""
+
+    TICK = {"on": "[x]", "off": "[ ]", "part": "[-]"}
+
+    def __init__(self, app, ft, then=None):
+        self.app, self.ft, self.m, self.then = app, ft, app.m, then
+        t = self.t = self.m.t
+        self.init_rows()
+        self.win = win = tk.Toplevel(app.root)
+        win.title(t("free.title"))
+        win.geometry("820x620")
+        win.minsize(620, 440)
+        win.transient(app.root)
+        win.protocol("WM_DELETE_WINDOW", self.cancel)
+        win.bind("<Escape>", lambda e: self.cancel())
+        top = ttk.Frame(win, padding=(12, 10, 12, 0))
+        top.pack(fill="x")
+        ttk.Label(top, text=t("free.intro") + "\n" + t("free.keys"), font=SMALL, wraplength=780,
+                  justify="left").pack(fill="x")
+        if ft.shortfall:
+            ttk.Label(top, text=t("free.need", short=t.size(ft.shortfall)), font=BIG).pack(anchor="w", pady=(6, 0))
+        row = ttk.Frame(win, padding=(12, 8, 12, 0))
+        row.pack(fill="x")
+        ttk.Label(row, text=t("chooser.search"), font=SMALL).pack(side="left")
+        self.query = tk.StringVar()
+        self.entry = ttk.Entry(row, textvariable=self.query, width=28)
+        self.entry.pack(side="left", padx=6)
+        self.query.trace_add("write", self.on_query)
+        ttk.Button(row, text=t("chooser.search.clear"), command=lambda: self.query.set("")).pack(side="left")
+        self.found = ttk.Label(win, text="", font=SMALL, padding=(12, 2, 12, 0))
+        self.found.pack(fill="x")
+        # the bottom first: packed before the list, so a short window shrinks the list and never the buttons
+        buttons = ttk.Frame(win, padding=(12, 6, 12, 10))
+        buttons.pack(side="bottom", fill="x")
+        foot = ttk.Frame(win, padding=(12, 6, 12, 0))
+        foot.pack(side="bottom", fill="x")
+        self.note = ttk.Label(foot, text="", font=SMALL, wraplength=780, justify="left")
+        self.note.pack(side="bottom", fill="x")
+        self.bar = ttk.Progressbar(foot, mode="determinate", maximum=1000, length=600)
+        self.bar.pack(side="bottom", fill="x", pady=4)
+        self.total = ttk.Label(foot, text="", font=MID, wraplength=780, justify="left")
+        self.total.pack(side="bottom", fill="x")
+        ttk.Button(buttons, text=t("common.cancel"), command=self.cancel).pack(side="right", padx=4)
+        self.remove_btn = ttk.Button(buttons, text=t("lib.remove"), command=self.remove)
+        self.remove_btn.pack(side="right", padx=4)
+        mid = ttk.Frame(win, padding=(12, 4, 12, 0))
+        mid.pack(fill="both", expand=True)
+        tv = ttk.Treeview(mid, columns=("tick", "size", "status"), selectmode="browse")
+        for col, key, width, anchor in (("#0", "lib.col.name", 400, "w"), ("tick", "free.col.tick", 70, "center"),
+                                        ("size", "lib.col.size", 90, "e"), ("status", "lib.col.status", 120, "w")):
+            tv.heading(col, text=t(key))
+            tv.column(col, width=width, anchor=anchor, stretch=(col == "#0"))
+        sb = ttk.Scrollbar(mid, command=tv.yview)
+        tv.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        tv.pack(side="left", fill="both", expand=True)
+        self.tv = tv
+        tv.bind("<<TreeviewOpen>>", self.on_open)
+        tv.bind("<space>", self.on_space)
+        tv.bind("<Button-1>", self.on_click, add="+")
+        tv.bind("<Double-1>", self.on_double)
+        tv.bind("<Return>", self.on_double)
+        self.fill_roots()
+        self.update_total()
+        win.grab_set()
+        self.entry.focus_set()
+
+    # -- the hooks the shared tree wants ------------------------------------------------------------------
+    def more_row(self, parent):
+        n = treemod.Node("m:" + parent.id, "more", "", parent.collection)
+        n.parent = parent
+        return n
+
+    def row_values(self, node):
+        if node.kind == "more":
+            return self.t("chooser.more", n=self.ft.remaining(node.parent)), ("", "", "")
+        label, size, status, state = self.m.free_up_row(self.ft, node)
+        if self.searching and node.kind == "file":
+            label = node.path                                  # a hit out of its folder: say where it is
+        return label, (self.TICK[state], size, status)
+
+    def has_kids(self, node):
+        return self.ft.has_children(node)
+
+    def kids(self, node):
+        out = self.ft.children(node)
+        return out + [self.more_row(node)] if self.ft.remaining(node) else out
+
+    def more_nodes(self, parent):
+        out = self.ft.more(parent)
+        return out + [self.more_row(parent)] if self.ft.remaining(parent) else out
+
+    # -- drawing -------------------------------------------------------------------------------------------
+    def fill_roots(self):
+        self.clear_rows()
+        if self.searching:
+            found, total = self.ft.search(self.query.get())
+            for n in found:
+                self.put("", n)
+            if not total:
+                self.found.config(text=self.t("chooser.found.none"))
+            elif total > len(found):
+                self.found.config(text=self.t("chooser.found.cap", n=total, shown=len(found)))
+            else:
+                self.found.config(text=self.t("chooser.found", n=total))
+        else:
+            self.found.config(text="")
+            for n in self.ft.roots:
+                self.put("", n)
+        kids = self.tv.get_children()
+        if kids:
+            self.tv.focus(kids[0])
+            self.tv.selection_set(kids[0])
+
+    def update_total(self):
+        text, frac, enough = self.m.free_up_summary(self.ft)
+        self.total.config(text=text)
+        self.bar["value"] = int(frac * 1000)
+        self.remove_btn.config(state="normal" if self.ft.ticked else "disabled")
+
+    # -- events --------------------------------------------------------------------------------------------
+    def flip(self, node):
+        why = self.ft.toggle(node)
+        self.note.config(text=self.t(why) if why else "")
+        self.refresh_rows(node)
+        self.update_total()
+
+    def regrab(self):
+        try:
+            self.win.grab_set()
+        except tk.TclError:
+            pass
+
+    def remove(self):
+        nodes = self.ft.ticked_nodes()
+        if not nodes:
+            self.note.config(text=self.t("free.tick_first"))
+            return
+        self.app.run_task(lambda: self.m.plan_remove(nodes), self.after_plan, self.t("free.estimating"),
+                          parent=self.win)
+
+    def after_plan(self, plan):
+        self.regrab()
+        if isinstance(plan, Result):
+            self.app.show_error(plan.error, parent=self.win)
+            return
+        if plan.empty:
+            self.note.config(text=self.t(plan.blocked))
+            return
+        title, body = self.m.confirm_free_up_plan_text(plan)
+        if not messagebox.askyesno(title, body, parent=self.win):
+            return
+        self.app.run_task(lambda rep: self.m.apply_remove(plan, progress=rep), self.after_remove,
+                          self.t("free.removing"), parent=self.win, progress=True)
+
+    def after_remove(self, r):
+        if not r.ok:
+            self.regrab()
+            self.app.show_error(r.error, parent=self.win)
+            return
+        self.close()
+        self.app.message(self.t("free.done", size=self.t.size(r.value)), "ok")
+        self.app.build_home()
+        if self.then:
+            self.then()
+
+    def close(self):
+        if self._after is not None:                    # a search typed a moment ago must not fire on a closed window
+            self.win.after_cancel(self._after)
+            self._after = None
+        self.win.grab_release()
+        self.win.destroy()
+
+    def cancel(self):
+        self.close()
 
 
 class ChangeWindow(object):
@@ -997,6 +1336,8 @@ class ChangeWindow(object):
     def __init__(self, app, cl):
         self.app, self.cl, self.m = app, cl, app.m
         t = self.t = self.m.t
+        self._item = dict((i["path"], i) for i in cl.items)        # path -> line: a click must not scan the list
+        self._vals = {}                                            # path -> the values last drawn
         title, intro, tick_head = self.TEXT[cl.kind]
         self.result = "close" if not cl.tickable else "cancel"
         self._after = None
@@ -1073,9 +1414,11 @@ class ChangeWindow(object):
 
     def fill(self):
         self.tv.delete(*self.tv.get_children())
+        self._vals = {}
         shown, total = self.cl.shown()
         for item in shown:
             name, vals = self.values(item)
+            self._vals[item["path"]] = vals
             self.tv.insert("", "end", iid=item["path"], text=name, values=vals)
         kids = self.tv.get_children()
         if kids:
@@ -1086,18 +1429,19 @@ class ChangeWindow(object):
         self.more.config(text=self.cl.more_line())
         self.update_count()
 
-    def refresh_rows(self):
-        for iid in self.tv.get_children():
+    def refresh_rows(self, path=None):
+        """Redraw the lines whose values changed: the one line just clicked, or every line shown."""
+        for iid in ([path] if path is not None else self.tv.get_children()):
             item = self.by_path(iid)
             if item is not None:
-                self.tv.item(iid, values=self.values(item)[1])
+                vals = self.values(item)[1]
+                if self._vals.get(iid) != vals:
+                    self._vals[iid] = vals
+                    self.tv.item(iid, values=vals)
         self.update_count()
 
     def by_path(self, path):
-        for i in self.cl.items:
-            if i["path"] == path:
-                return i
-        return None
+        return self._item.get(path)
 
     def update_count(self):
         self.count.config(text=self.cl.count_line() if self.cl.tickable else self.t("changes.moved.done", n=len(self.cl.items)))
@@ -1105,7 +1449,7 @@ class ChangeWindow(object):
     # -- events ------------------------------------------------------------------------------------------
     def flip(self, path):
         self.cl.toggle(path)
-        self.refresh_rows()
+        self.refresh_rows(path)
 
     def on_space(self, _e):
         iid = self.tv.focus()

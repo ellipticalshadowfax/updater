@@ -47,10 +47,11 @@ flowchart LR
 
 ## Project status
 
-- The core library, the downloader and the launcher are covered by three `unittest` suites (about 1,100 tests) that run
+- The core library, the downloader and the launcher are covered by three `unittest` suites (about 1,400 tests) that run
   against local fakes, with throwaway keys and scratch trees.
 - The Windows launcher is built on GitHub's Windows runners from `.github/workflows/build-windows.yml`; the tests pass
   there. `docs/windows-test-checklist.md` lists what still needs a hands-on pass on real Windows machines.
+- A Linux launcher kit can be built too (`docs/SETUP.md`, "The Linux build"); it has not had a checklist pass like the Windows one.
 - One end-to-end run against a real onion service exists (`tools/pi-e2e/`, test content only).
 - The source stays Python 3.8-compatible; a second, best-effort build targets Windows 7/8.
 

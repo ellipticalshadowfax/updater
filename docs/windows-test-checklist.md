@@ -53,6 +53,16 @@ in its own virtualenv. Only Linux builds and the GitHub runner builds have been 
 - [ ] After an online update (Normal, then once Slow): the only Tor files are under `Library\.library\tor` on the drive; none under `%APPDATA%`, `%LOCALAPPDATA%`, `%TEMP%` or the user profile, and that folder is still there after the update, after Cancel and after closing the launcher (it keeps Tor's choice of entry nodes between runs)
 - [ ] Slow: the progress shows "Waiting (slow mode)" with a counting-down number between pieces, and Cancel during a wait stops within about a second
 
+## Free up space, streams, status lines and resume (not yet run on Windows)
+Needs a test library with about 100 collections for the first item, and an online server (or test setup) with a few files to fetch. Not the master library.
+- [ ] Free up space (from the Updates screen and from My library): at 100 collections the window opens, the list can be opened down to folders and files, the search box works, nothing is ticked for you, and Remove and Cancel stay visible at 100% and 150% scaling
+- [ ] Free up space: ticking updates the running total against what is needed; Remove asks for a confirmation that names the count and size; after Confirm a progress line counts "Removing files... n of m" and the space is freed; Cancel at the confirmation changes nothing
+- [ ] Streams: the 1 / 2 / 4 choice is visible in the preview only with Normal selected, is hidden with Slow, and is back at its default the next time (not saved); Spanish text fits
+- [ ] Update online, status lines in order: "Connecting to the network", "Getting the list of what is new", "Comparing it with your library", then (after Download) "Checking your choices" and the download; none stays stuck without moving
+- [ ] Kill the launcher (End task) part way through a download, start it again and press Update online: only the remaining part is fetched (watch the progress and `Library\.library`), and `Check my drive` in Full mode finds nothing wrong
+- [ ] A file the server refuses or cannot send (remove one file from the server's store): the update finishes, the message says how many files could not be fetched and to press Update online again, and the other files arrived
+- [ ] `flushbench.exe` (the "flushbench" artifact of `.github/workflows/build-flushbench.yml`, no Python needed): run it on an NTFS drive with the path of a NEW EMPTY folder you made on that drive as its only argument (it creates and deletes only its own `_flushbench_<pid>` folder inside it); it prints a time per mode, ends with "cleaned up: True", and writes `flushbench_results.txt` next to the exe, not into the target folder; send that file back. The `volume` mode is skipped unless the prompt is run as administrator
+
 ## Notices
 Needs a test library whose System collection carries a `notices.json` (build one with `libsync notice`; a second with an address and a root signature).
 - [ ] A notice without an address, in the update check: the window opens before the download question, shows the title, the date and the text in the chosen language, and has only "Remind me later" and "Got it"

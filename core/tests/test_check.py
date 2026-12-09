@@ -276,6 +276,65 @@ class Modes(unittest.TestCase):
         r = self.check(resume=True)
         self.assertEqual((r.skipped_verified, r.hashed_files), (len(kept), len(ALL_PATHS) - len(kept)))
 
+    def power_cut_after(self, hashed, **patches):
+        """Run a resumable full check that 'loses power' once `hashed` files were read: every record save after the
+        last checkpoint is dropped (the finally block never ran), then the check is interrupted."""
+        from unittest import mock
+        real, saves, dead, reads = check._save_record, [], [False], [0]
+
+        def save(lib, files):
+            if not dead[0]:
+                saves.append(len(files))
+                real(lib, files)
+        real_hash = check._hash_file
+
+        def hashing(*a, **k):
+            if reads[0] >= hashed:
+                dead[0] = True
+                raise Stop()
+            reads[0] += 1
+            return real_hash(*a, **k)
+        with mock.patch.object(check, "_save_record", save), mock.patch.object(check, "_hash_file", hashing):
+            with mock.patch.multiple(check, CHECKPOINT_FILES=patches.get("CHECKPOINT_FILES", check.CHECKPOINT_FILES)):
+                with self.assertRaises(Stop):
+                    self.check(resume=True)
+        return saves
+
+    def test_checkpoint_every_n_files_survives_a_power_cut(self):
+        saves = self.power_cut_after(5, CHECKPOINT_FILES=2)
+        self.assertEqual(saves, [2, 4])                         # two checkpoints, then the cut: the rest was lost
+        self.assertEqual(len(self.record()), 4)
+        r = self.check(resume=True)
+        self.assertEqual((r.skipped_verified, r.hashed_files), (4, len(ALL_PATHS) - 4))
+        self.assertTrue(r.clean)
+
+    def test_checkpoint_by_time_with_a_fake_clock(self):
+        from unittest import mock
+        now = [1000.0]
+
+        def clock():
+            now[0] += 30.0                                      # 30 s pass at every look: a save every second file
+            return now[0]
+        with mock.patch.object(check, "_clock", clock):
+            saves = self.power_cut_after(6)
+        self.assertTrue(saves and saves[0] <= 3)
+        self.assertEqual(len(self.record()), saves[-1])
+        r = self.check(resume=True)
+        self.assertEqual(r.skipped_verified, saves[-1])
+        self.assertTrue(r.clean)
+
+    def test_checkpoint_write_is_atomic_and_final_save_still_happens(self):
+        from unittest import mock
+        with mock.patch.object(check, "CHECKPOINT_FILES", 1):
+            self.check(resume=True)
+        self.assertEqual(len(self.record()), len(ALL_PATHS))
+        self.assertFalse(os.path.exists(os.path.join(self.lib, ".library", "check-state.json.tmp")))
+
+    def test_no_checkpoint_before_the_interval(self):
+        saves = self.power_cut_after(5)                         # defaults: 60 s / 2000 files, a fast run
+        self.assertEqual(saves, [])
+        self.assertEqual(self.record(), {})
+
     def test_resume_without_progress_writes_nothing_else(self):
         before = snapshot(self.lib)
         self.check(resume=True)

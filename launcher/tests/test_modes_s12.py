@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import unittest
+from unittest import mock
 
 from launcher.tests.support import H, make_launcher
 from launcher import online, strings
@@ -74,7 +75,7 @@ class Settings(unittest.TestCase):
     def test_absent_means_fast(self):
         mode, slow = online.download_settings(self.settings())
         self.assertEqual(mode, "fast")
-        self.assertEqual((slow.blocks_min, slow.blocks_max, slow.delay_min, slow.delay_max), (1, 4, 2, 30))
+        self.assertEqual((slow.blocks_min, slow.blocks_max, slow.delay_min, slow.delay_max), (16, 16, 5, 15))
 
     def test_modes_and_custom_values(self):
         self.assertEqual(self.parsed({})[0], "fast")
@@ -142,10 +143,14 @@ class Texts(unittest.TestCase):
 
     def test_texts_exist_in_both_languages(self):
         for k in ("progress.wait", "online.slow.note", "online.mode.normal", "online.mode.slow",
+                  "online.streams.label", "online.streams.note",
                   "err.online_settings.title", "err.online_settings.body", "err.online_settings.hint"):
             self.assertIn(k, strings.EN)
             self.assertIn(k, strings.ES)
         self.assertIn("Waiting (slow mode)", strings.EN["progress.wait"])
+
+
+OLD_PRESET = {"blocks_min": 1, "blocks_max": 4, "delay_min": 2, "delay_max": 30}
 
 
 class Flow(unittest.TestCase):
@@ -162,8 +167,8 @@ class Flow(unittest.TestCase):
 
     def launcher(self, download=None, lang="en", **kw):
         settings = {"onion": ONION}
-        if download is not None:
-            settings["download"] = download
+        # these tests count 2 MiB chunks, so Slow means 1 to 4 blocks, 2 to 30 s here (a drive's own custom numbers)
+        settings["download"] = download if download is not None else {"mode": "fast", "custom": OLD_PRESET}
         kw.setdefault("connect", functools.partial(socks5.connect, ("127.0.0.1", self.socks.port)))
         env, L = make_launcher(self, env=self.env, lang=lang)
         self.sleeps = []
@@ -188,11 +193,19 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.sleeps, [])
 
     def test_online_json_can_make_slow_the_default(self):
-        L = self.launcher({"mode": "slow"})
+        L = self.launcher({"mode": "slow", "custom": OLD_PRESET})
         r = L.online_preview()
         self.assertEqual(r.value.mode, "slow")
         self.assertTrue(L.online_apply(r.value).ok)
         self.assertEqual(len(self.ranges()), 3)
+
+    def test_the_built_in_slow_preset_asks_for_16_blocks_a_request(self):
+        L = self.launcher({"mode": "slow"})                                  # no custom values: the preset
+        self.fetcher.fetcher_kwargs = {}                                     # a real random source: the preset's 16..16
+        r = L.online_preview()
+        self.assertAlmostEqual(self.fetcher.slow_rate(), 3.2 * MIB, delta=1)
+        self.assertTrue(L.online_apply(r.value, mode="slow").ok)
+        self.assertEqual(self.ranges(), ["bytes=0-%d" % (SIZE - 1)])         # the whole file is under 16 blocks: one request
 
     def test_the_user_can_pick_slow_for_one_update_and_it_shows_waiting_text(self):
         L = self.launcher()
@@ -306,6 +319,75 @@ class Flow(unittest.TestCase):
         self.assertEqual(H.read(os.path.join(tor, "state")), b"guards")
         shutil.rmtree(L.config.fetch_dir, ignore_errors=True)
         self.assertEqual(H.read(os.path.join(tor, "state")), b"guards")
+
+    # -- parallel streams: a per-update choice like the mode, Normal only ---------------------------------
+    def test_streams_default_to_one_and_the_choice_is_offered(self):
+        L = self.launcher()
+        r = L.online_preview()
+        self.assertEqual((r.value.can_choose_streams, r.value.streams), (True, 1))
+        self.assertIn("not used in Slow mode", r.value.streams_text)
+        self.assertEqual(self.run_seen(L, r.value), [(1, None)])
+
+    def run_seen(self, L, plan, **kw):
+        """(streams, mode) of the Fetcher each time a download started."""
+        seen, real = [], online.Fetcher.download_needed
+
+        def spy(f, *a, **k):
+            seen.append((f.streams, f.mode))
+            return real(f, *a, **k)
+        with mock.patch.object(online.Fetcher, "download_needed", spy):
+            self.assertTrue(L.online_apply(plan, **kw).ok)
+        return seen
+
+    def test_the_chosen_streams_reach_the_fetcher_in_normal_mode_only(self):
+        L = self.launcher()
+        r = L.online_preview()
+        r.value.streams = 4
+        self.assertEqual(self.run_seen(L, r.value, mode="fast"), [(4, None)])
+        r = L.online_preview()
+        r.value.streams = 4
+        seen = self.run_seen(L, r.value, mode="slow")
+        self.assertEqual((seen[0][0], seen[0][1] is not None), (1, True))    # slow: one stream, whatever was ticked
+
+    def test_streams_are_never_saved(self):
+        L = self.launcher()
+        r = L.online_preview()
+        r.value.streams = 2
+        self.assertEqual(self.run_seen(L, r.value), [(2, None)])
+        self.assertEqual(online.CoreFetcher(L.config, {"onion": ONION}).streams, 1)
+
+    def test_a_fetcher_without_streams_gets_no_choice(self):
+        class Plain(object):
+            slow_capable = True
+            default_mode = "fast"
+
+            def slow_rate(self):
+                return 0
+        L = self.launcher()
+        L.fetcher = Plain()
+        pv = type("PV", (), {"missing_bytes": 0})()
+        plan = type("P", (), {})()
+        plan.view = type("V", (), {"lines": []})()
+        from launcher.model import OnlinePlan
+        plan = OnlinePlan("x", plan.view, pv)
+        L._offer_modes(plan, pv, 0)
+        self.assertEqual((plan.can_choose_mode, plan.can_choose_streams), (True, False))
+
+    def test_each_stream_gets_its_own_socks_credentials_through_tor(self):
+        L = self.launcher()
+        self.fetcher._injected_connect = None
+        self.fetcher.tor = FakeTor(self.socks.port)
+        make = self.fetcher._stream_connect()
+        for _ in range(2):
+            make(("u%d" % _, "p"))(ONION, 80).close()
+        for _ in range(100):
+            if len(self.socks.auths) == 2:
+                break
+            import time
+            time.sleep(0.02)
+        self.assertEqual(sorted(self.socks.auths), [("u0", "p"), ("u1", "p")])
+        self.fetcher._injected_connect = lambda h, p: None
+        self.assertIsNone(self.fetcher._stream_connect())                    # a test double's connect is shared
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 No network and no AI. It compares two manifests (either pack may be manifest-only) and proposes the pairs that
 --supersedes needs. Nothing is applied here: a person edits the CSV and passes it to build or release.
 """
+import bisect
 import csv
 import difflib
 import io
@@ -50,13 +51,53 @@ def _size_ok(old_size, new_size):
     return SIZE_RATIO[0] <= ratio <= SIZE_RATIO[1]
 
 
-def _best_name_match(old, candidates, prev, nxt, stems, used):
+class _NameIndex(object):
+    """What _best_name_match needs, built once per suggest() call.
+
+    Two exact (not heuristic) speed-ups; neither can change a result:
+    * one SequenceMatcher per NEW stem with that stem as seq2 (the same roles as SequenceMatcher(None, old, new), so
+      the ratio is bit-identical), only set_seq1(old) per comparison. real_quick_ratio() and quick_ratio() are upper
+      bounds of ratio(), so a pair whose bound is under MIN_SIMILARITY cannot reach it and is skipped.
+    * candidates are bucketed by stem length. ratio() <= real_quick_ratio() = 2*min(la, lb)/(la + lb), which is under
+      MIN_SIMILARITY whenever lb < la*k or lb > la/k with k = MIN/(2-MIN). The bounds below are widened by one
+      character and the exact real_quick_ratio test still runs, so the window only drops pairs that fail it anyway.
+    Candidates are visited in their original order, so the first best one still wins a tie."""
+
+    def __init__(self, candidates, stems):
+        by_len = sorted((len(stems[c]), i) for i, c in enumerate(candidates))
+        self.lens = [n for n, _i in by_len]
+        self.pos = [i for _n, i in by_len]
+        self.candidates = candidates
+        self.matchers = {}
+
+    def window(self, n):
+        k = MIN_SIMILARITY / (2.0 - MIN_SIMILARITY)
+        lo = bisect.bisect_left(self.lens, int(n * k) - 1)
+        hi = bisect.bisect_right(self.lens, int(n / k) + 1)
+        return sorted(self.pos[lo:hi])
+
+    def matcher(self, new, stem):
+        sm = self.matchers.get(new)
+        if sm is None:
+            sm = self.matchers[new] = difflib.SequenceMatcher(None, "", stem)
+        return sm
+
+
+def _best_name_match(old, candidates, prev, nxt, stems, used, index=None):
     """The unused candidate new path whose normalised name is most similar to old's, if it clears the thresholds."""
     best = None
-    for new in candidates:
-        if new in used or not _size_ok(_size(prev[old]), _size(nxt[new])):
+    if index is None:
+        index = _NameIndex(candidates, stems)
+    old_size, old_stem = _size(prev[old]), stems[old]
+    for i in index.window(len(old_stem)):
+        new = candidates[i]
+        if new in used or not _size_ok(old_size, _size(nxt[new])):
             continue
-        ratio = difflib.SequenceMatcher(None, stems[old], stems[new]).ratio()
+        sm = index.matcher(new, stems[new])
+        sm.set_seq1(old_stem)
+        if sm.real_quick_ratio() < MIN_SIMILARITY or sm.quick_ratio() < MIN_SIMILARITY:
+            continue
+        ratio = sm.ratio()
         if ratio >= MIN_SIMILARITY and (best is None or ratio > best[0]):
             best = (ratio, new)
     return best
@@ -93,6 +134,7 @@ def suggest(prev_man, next_man, moves=None):
     stems = dict((p, normalise_stem(p)) for p in gone + fresh)
     candidates = [p for p in fresh if p not in move_dst]
     groups = {}
+    index = _NameIndex(candidates, stems)
     for old in gone:
         if old not in move_src:
             groups.setdefault(prev[old]["h"], []).append(old)
@@ -101,7 +143,7 @@ def suggest(prev_man, next_man, moves=None):
         twin = next((m for m in members if m in pair), None)
         if twin is None:
             for m in members:       # the first member with a name match becomes the kept twin
-                best = _best_name_match(m, candidates, prev, nxt, stems, used)
+                best = _best_name_match(m, candidates, prev, nxt, stems, used, index)
                 if best is not None:
                     ratio, new = best
                     pair[m] = (new, round(ratio, 2), "name matches once case, punctuation and word order are "

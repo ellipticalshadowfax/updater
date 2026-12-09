@@ -1,4 +1,5 @@
 import os
+import time
 import unittest
 
 try:
@@ -11,6 +12,19 @@ except Exception:
 
 from launcher.tests.support import H, make_launcher
 from launcher.tests.test_selfupdate_ui_s8 import UiWorld
+
+
+_KEEP = []     # finished windows of the threaded tests: a worker thread must never be the one to free a Tk interpreter
+
+
+def pump(root, cond, seconds=10):
+    """Run the Tk event loop until cond() is true (worker-thread tasks finish through root.after)."""
+    end = time.time() + seconds
+    while not cond() and time.time() < end:
+        root.update()
+        time.sleep(0.02)
+    root.update()
+    return cond()
 
 
 @unittest.skipUnless(HAVE_DISPLAY, "no display: Tk widgets not constructed")
@@ -26,7 +40,7 @@ class Smoke(unittest.TestCase):
             try:
                 app = App(L, root)
                 win = LibraryWindow(app)
-                root.update()
+                pump(root, lambda: win.tv.get_children())             # the list is read on a worker thread
                 self.assertEqual(len(win.tv.get_children()), 5)   # System is hidden
                 first = win.tv.get_children()[0]
                 win.tv.item(first, open=True)
@@ -188,9 +202,14 @@ class Smoke(unittest.TestCase):
                             res = "go"
                         return res
                 appmod.ChangeWindow = Fake
+            def ask():
+                out = []
+                app.ask_changes(cs, pack, None, online=False, done=out.append)
+                self.assertTrue(pump(root, lambda: out), "ask_changes never called done")
+                return out[0]
             app.message = lambda lines, *a, **k: (asked.append(lines), "yes")[1]
             script(["go", "tick"])
-            out = app.ask_changes(cs, pack, None, online=False)
+            out = ask()
             self.assertEqual(shown, ["updates", "removed"])
             self.assertEqual(out, ({H.WW2}, {H.GREECE}))
             self.assertEqual(len(asked), 1)                       # the deletion was confirmed first
@@ -199,26 +218,145 @@ class Smoke(unittest.TestCase):
             cs.removed.set_all(False)
             asked[:] = []
             script(["go", "go"])                                  # nothing ticked for removal: no confirmation
-            self.assertEqual(app.ask_changes(cs, pack, None, online=False), ({H.WW2}, set()))
+            self.assertEqual(ask(), ({H.WW2}, set()))
             self.assertEqual(asked, [])
             script(["cancel"])                                    # cancelling the first screen cancels everything
             shown[:] = []
-            self.assertIsNone(app.ask_changes(cs, pack, None, online=False))
+            self.assertIsNone(ask())
             self.assertEqual(shown, ["updates"])
             script(["go", "cancel"])
-            self.assertIsNone(app.ask_changes(cs, pack, None, online=False))
+            self.assertIsNone(ask())
             asked[:] = []                                         # does not fit: the choice is offered, "free" ends the flow
             app.m._free = 10
             freed = []
             app.free_up_flow = lambda short, then=None: freed.append(short)
             app.message = lambda lines, *a, **k: (asked.append(lines), "free")[1]
             script(["go"])
-            self.assertIsNone(app.ask_changes(cs, pack, None, online=False))
+            self.assertIsNone(ask())
             self.assertEqual(len(freed), 1)
             self.assertIn("more free space", asked[0][1])
+            asked[:] = []                                         # "back" returns to the Updates screen, then it fits
+            app.m._free = 10
+            app.message = lambda lines, *a, **k: (asked.append(lines), "back")[1]
+            shown[:] = []
+            script(["go", "cancel"])
+            self.assertIsNone(ask())
+            self.assertEqual(shown, ["updates", "updates"])
         finally:
             appmod.ChangeWindow = real_window
             root.destroy()
+
+    def test_the_fit_check_does_not_block_the_tk_thread(self):
+        """The Updates screen's fit check reads the library: it runs behind a status window on a worker thread, in both
+        languages, and the event loop keeps running while it works."""
+        import threading
+        import launcher.app as appmod
+        import launcher.model as modelmod
+        env = H.Env(self)
+        src = env.source()
+        lib, _v1 = env.installed(source=src)
+        H.write(os.path.join(src, H.HIST, "modern", "ww2.txt"), "a corrected edition of ww2")
+        pack = env.build(source=src, version=2)
+        _e, L = make_launcher(self, lib=lib, env=env)
+        cs = L.review_changes(pack).value
+        real_window = appmod.ChangeWindow
+        real_preview = modelmod.importer.preview_pack
+        for lang in ("en", "es"):
+            L.set_language(lang)
+            root = tk.Tk()
+            gate, entered, texts, out = threading.Event(), threading.Event(), [], []
+            try:
+                app = appmod.App(L, root)
+
+                class Fake(object):
+                    def __init__(self, a, cl):
+                        pass
+
+                    def run(self):
+                        return "go"
+                appmod.ChangeWindow = Fake
+                real_preview = modelmod.importer.preview_pack
+
+                def slow(*a, **k):
+                    entered.set()
+                    gate.wait(10)                                 # a big pack: the preview takes a while
+                    return real_preview(*a, **k)
+                modelmod.importer.preview_pack = slow
+                ticks = []
+                app.ask_changes(cs, pack, None, online=False, done=out.append)
+                self.assertTrue(entered.wait(5) or pump(root, entered.is_set, 5))
+                for _ in range(15):                               # the Tk thread is free: events run, the text shows
+                    root.update()
+                    ticks.append(1)
+                    for w in root.winfo_children():
+                        for c in w.winfo_children():
+                            if isinstance(c, appmod.ttk.Label):
+                                texts.append(c.cget("text"))
+                    time.sleep(0.02)
+                self.assertEqual(out, [])                         # still waiting for the worker
+                self.assertIn(L.t("changes.updates.checking"), texts)
+                self.assertIn(L.t("progress.preview"), texts)
+                gate.set()
+                self.assertTrue(pump(root, lambda: out))
+                self.assertEqual(out[0], ({H.WW2}, set()))
+            finally:
+                gate.set()
+                modelmod.importer.preview_pack = real_preview
+                appmod.ChangeWindow = real_window
+                root.destroy()
+                _KEEP.append((app, root))
+
+    def test_destroying_the_window_during_the_check_is_quiet(self):
+        """The status window going away while the worker runs: no TclError, and done is not called."""
+        import threading
+        import launcher.app as appmod
+        import launcher.model as modelmod
+        env = H.Env(self)
+        src = env.source()
+        lib, _v1 = env.installed(source=src)
+        H.write(os.path.join(src, H.HIST, "modern", "ww2.txt"), "a corrected edition of ww2")
+        pack = env.build(source=src, version=2)
+        _e, L = make_launcher(self, lib=lib, env=env)
+        cs = L.review_changes(pack).value
+        real_window, real_preview = appmod.ChangeWindow, modelmod.importer.preview_pack
+        root = tk.Tk()
+        gate, entered, out, errors = threading.Event(), threading.Event(), [], []
+        try:
+            app = appmod.App(L, root)
+            root.report_callback_exception = lambda *a: errors.append(a)
+
+            class Fake(object):
+                def __init__(self, a, cl):
+                    pass
+
+                def run(self):
+                    return "go"
+            appmod.ChangeWindow = Fake
+
+            def slow(*a, **k):
+                entered.set()
+                gate.wait(10)
+                return real_preview(*a, **k)
+            modelmod.importer.preview_pack = slow
+            app.ask_changes(cs, pack, None, online=False, done=out.append)
+            pump(root, entered.is_set, 5)
+            root.update()
+            for w in root.winfo_children():
+                if isinstance(w, tk.Toplevel):
+                    w.destroy()                                   # the status window goes away under the running task
+            gate.set()
+            pump(root, lambda: False, 0.5)                        # the worker finishes; poll must notice and stop
+            self.assertEqual((out, errors), ([], []))
+        finally:
+            gate.set()
+            modelmod.importer.preview_pack = real_preview
+            appmod.ChangeWindow = real_window
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+            _KEEP.append((app, root))
+
 
 
 def _view(**kw):
@@ -334,6 +472,7 @@ class SelfUpdateSmoke(UiWorld):
                 root.destroy()
             except tk.TclError:
                 pass
+            _KEEP.append((app, root))
         root = tk.Tk()
         try:
             m2 = self.model()

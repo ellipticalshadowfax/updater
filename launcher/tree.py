@@ -92,6 +92,7 @@ class RemovePlan(object):
 
     def __init__(self):
         self.collections, self.files, self.bytes, self.blocked = [], [], 0, None
+        self.freed = None                             # what it really frees (the model's estimate), once computed
 
     @property
     def empty(self):
@@ -173,3 +174,181 @@ def free_up_suggestions(status, lang="en", shortfall=0, hide=()):
         if shortfall and not marked and total >= shortfall:
             it.enough = marked = True
     return items
+
+
+class FreeUpTree(object):
+    """The Free up space window's view-model, Tk-free: the collections in free_up_suggestions order (publisher-dropped
+    'kept' group first, then video, audio, data, books; biggest first), each opening into folders and files that
+    can be removed, with tick boxes and a running total. Nothing starts ticked.
+
+    A tick on a collection or folder covers everything under it; unticking something under a ticked group cuts the
+    tick into the smaller pieces that remain (never nested ticks). A folder whose every piece is ticked folds into one
+    tick; a collection never does (a whole collection remove also records files not downloaded yet, so it must be
+    asked for). Files of an atomic set are only ticked through the set. The removal itself is plan_remove(ticked_nodes()),
+    which owns the atomic, kept-group and double-counting rules. Groups hand out at most PAGE lines at a time.
+    """
+    PAGE = 500
+
+    def __init__(self, roots, items, shortfall=0):
+        self.shortfall = shortfall
+        self._rem, self._kids = {}, {}
+        by_id = {}
+        for r in roots:
+            self._measure(r)
+            by_id[r.id] = r
+        self.roots = [by_id["c:" + i.collection] for i in items if "c:" + i.collection in by_id
+                      and self._rem["c:" + i.collection] > 0]
+        self.items = dict((i.collection, i) for i in items)
+        self.total_bytes = sum(self._rem[r.id] for r in self.roots)
+        self.ticked, self._below, self._shown, self._index = {}, {}, {}, None
+
+    # -- the lines -----------------------------------------------------------------------------------------
+    def _measure(self, node):
+        """Bytes this line can free (present files; kept files of an atomic set are not removable alone)."""
+        if node.kind == "file":
+            ok = node.status in HOLDING and not (node.collection == KEPT_ID and node.atomic)
+            self._rem[node.id] = node.size if ok else 0
+            return self._rem[node.id]
+        total, kids = 0, []
+        for c in node.children:
+            n = self._measure(c)
+            if n > 0:
+                kids.append(c)
+                total += n
+        self._rem[node.id], self._kids[node.id] = total, kids
+        return total
+
+    def removable(self, node):
+        return self._rem.get(node.id, 0)
+
+    def has_children(self, node):
+        return bool(self._kids.get(node.id))
+
+    def children(self, node):
+        """The first page of the lines under a collection or folder (only what can be removed)."""
+        self._shown[node.id] = min(self.PAGE, len(self._kids[node.id]))
+        return self._kids[node.id][:self._shown[node.id]]
+
+    def remaining(self, node):
+        return len(self._kids.get(node.id, ())) - self._shown.get(node.id, 0)
+
+    def more(self, node):
+        """The next page of a group opened with more lines than PAGE; the lines just added."""
+        a = self._shown.get(node.id, 0)
+        b = min(len(self._kids[node.id]), a + self.PAGE)
+        self._shown[node.id] = b
+        return self._kids[node.id][a:b]
+
+    def search(self, text):
+        """(lines, how many found): collections whose title and files whose path hold every word. At most PAGE lines."""
+        words = (text or "").lower().split()
+        if not words:
+            return [], 0
+        if self._index is None:
+            self._index = [(r.label.lower(), r) for r in self.roots]
+            for r in self.roots:
+                self._index.extend((n.path.lower(), n) for n in r.files() if self._rem[n.id] > 0)
+        hits = [n for key, n in self._index if all(w in key for w in words)]
+        return hits[:self.PAGE], len(hits)
+
+    # -- ticks ---------------------------------------------------------------------------------------------
+    def _chain(self, node):
+        while node is not None:
+            yield node
+            node = node.parent
+
+    def _under(self, n, node):
+        p = n.parent
+        while p is not None:
+            if p is node:
+                return True
+            p = p.parent
+        return False
+
+    def _add(self, node):
+        self.ticked[node.id] = node
+        for a in self._chain(node.parent):
+            self._below[a.id] = self._below.get(a.id, 0) + 1
+
+    def _drop(self, node):
+        del self.ticked[node.id]
+        for a in self._chain(node.parent):
+            n = self._below.get(a.id, 0) - 1
+            if n > 0:
+                self._below[a.id] = n
+            else:
+                self._below.pop(a.id, None)
+
+    def covered(self, node):
+        return any(n.id in self.ticked for n in self._chain(node))
+
+    def state(self, node):
+        """'on' | 'off' | 'part'."""
+        if node.kind == "more" or self._rem.get(node.id, 0) <= 0:
+            return "off"
+        if self.covered(node):
+            return "on"
+        if not self._below.get(node.id):
+            return "off"
+        kids = self._kids.get(node.id)
+        return "on" if kids and all(self.state(k) == "on" for k in kids) else "part"
+
+    def toggle(self, node):
+        """Tick or untick a line. Returns None, or a strings key saying why nothing happened."""
+        return self.set_ticked(node, self.state(node) != "on")
+
+    def set_ticked(self, node, on):
+        if node.kind == "more" or self._rem.get(node.id, 0) <= 0:
+            return None
+        if node.kind != "collection" and node.atomic:
+            return "lib.atomic_note"                  # atomic sets only as a whole
+        if on:
+            self._tick(node)
+        else:
+            self._untick(node)
+        return None
+
+    def _under_ticked(self, node):
+        return [n for n in list(self.ticked.values()) if self._under(n, node)]
+
+    def _tick(self, node):
+        if self.covered(node):
+            return
+        for n in self._under_ticked(node):
+            self._drop(n)
+        self._add(node)
+        p = node.parent
+        while p is not None and p.kind == "folder" and all(k.id in self.ticked for k in self._kids[p.id]):
+            for k in self._kids[p.id]:
+                self._drop(k)
+            self._add(p)
+            p = p.parent
+
+    def _untick(self, node):
+        top = next((n for n in self._chain(node) if n.id in self.ticked), None)
+        if top is not None and top is not node:       # cut the wider tick into the pieces that stay
+            path = []
+            for n in self._chain(node):
+                path.append(n)
+                if n is top:
+                    break
+            path.reverse()
+            self._drop(top)
+            for cur, nxt in zip(path, path[1:]):
+                for c in self._kids[cur.id]:
+                    if c is not nxt:
+                        self._add(c)
+        elif top is node:
+            self._drop(node)
+        for n in self._under_ticked(node):
+            self._drop(n)
+
+    def ticked_nodes(self):
+        return sorted(self.ticked.values(), key=lambda n: n.id)
+
+    def ticked_bytes(self):
+        return sum(self._rem[i] for i in self.ticked)
+
+    def affected(self, node):
+        """The lines a click on `node` can change: itself and the lines above it (below it: the caller's open lines)."""
+        return list(self._chain(node))

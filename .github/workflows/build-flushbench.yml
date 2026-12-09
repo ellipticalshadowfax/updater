@@ -1,0 +1,34 @@
+# Builds flushbench.exe, a one-file Windows program that measures how much per-file flushing costs on a drive
+# (tools/flushbench.py). It needs no Python on the machine that runs it and only ever creates and deletes one new
+# folder of its own inside the folder you give it. Download the "flushbench" artifact.
+name: Build flushbench
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [flushbench-ci]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: Build
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller==6.22.3
+          python -m PyInstaller --onefile --console --name flushbench tools/flushbench.py
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flushbench
+          path: dist/flushbench.exe
+          if-no-files-found: error

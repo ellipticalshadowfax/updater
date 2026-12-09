@@ -3,13 +3,14 @@ import json
 import os
 import shutil
 
-from . import commit, manifest, state
+from . import commit, fastcopy, manifest, state
 from .errors import InsufficientSpace, InvalidRequest
 from .manifest import TYPES
-from .util import HEX16, atomic_write, canonical, copy_file
+from .util import HEX16, atomic_write, canonical
 
 MAX_REQUEST = 5 << 20
 DEFAULT_RESERVE = 16 << 20
+_HAS_SYNC = fastcopy.HAS_SYNC
 
 
 def parse_request(path):
@@ -57,8 +58,11 @@ def _select(lib, request_path, anchors, now):
     v = manifest.load_verified(state.meta_path(lib), anchors, now=now)
     mine = state.present(lib, state.load_state(lib))
     man, chosen, report = v.man, {}, {}
+    by_col = {}
+    for e in man["files"]:
+        by_col.setdefault(e["col"], []).append(e)
     for cid in select_collections(man, want):
-        ents = sorted((e for e in man["files"] if e["col"] == cid), key=lambda e: (e["prio"], e["path"]))
+        ents = sorted(by_col.get(cid, []), key=lambda e: (e["prio"], e["path"]))
         need = [e for e in ents if e["h"][:16] not in have]
         if not need:
             report[cid] = {"status": "complete", "sent": 0, "needed": 0, "reasons": []}
@@ -113,8 +117,13 @@ def _free_at(path, free_bytes):
     return shutil.disk_usage(p).free
 
 
+def _sizes(lib, chosen):
+    """{hash: size on disk}: each chosen file is stat-ed once."""
+    return dict((h, os.path.getsize(os.path.join(lib, *rel.split("/")))) for h, rel in chosen.items())
+
+
 def _size_of(lib, chosen):
-    return sum(os.path.getsize(os.path.join(lib, *rel.split("/"))) for rel in chosen.values())
+    return sum(_sizes(lib, chosen).values())
 
 
 def preview_fill(lib, request_path, anchors, now=None, out_dir=None, free_bytes=None, reserve=DEFAULT_RESERVE):
@@ -129,18 +138,23 @@ def fill_pack(lib, request_path, out_dir, anchors, now=None, free_bytes=None, re
     """Progress("copy", done_bytes, total_bytes) per file; raising from it cancels, and the half-built pack
     has no manifest, so it can never be imported. Raises InsufficientSpace before writing anything."""
     v, chosen, report, _mine = _select(lib, request_path, anchors, now)
-    total = _size_of(lib, chosen)
+    sizes = _sizes(lib, chosen)
+    total = sum(sizes.values())
     free = _free_at(out_dir, free_bytes)
     if total + reserve > free:
         raise InsufficientSpace(total, free, reserve)
     done = 0
-    os.makedirs(os.path.join(out_dir, "store"), exist_ok=True)
+    store_dir = os.path.join(out_dir, "store")
+    os.makedirs(store_dir, exist_ok=True)
     for h, rel in sorted(chosen.items()):
         src = os.path.join(lib, *rel.split("/"))
-        copy_file(src, os.path.join(out_dir, "store", h), atomic=True)
-        done += os.path.getsize(src)
+        dst = os.path.join(store_dir, h)
+        fastcopy.copy_hashing(src, dst + ".tmp", sync_each=not _HAS_SYNC, hash_it=False)
+        os.replace(dst + ".tmp", dst)
+        done += sizes[h]
         if progress:
             progress("copy", done, total)
+    fastcopy.sync_all(_HAS_SYNC)                   # the stored data is on disk before the manifest is written
     for name, data in (("delegation.json", v.deleg_bytes), ("delegation.json.sig", v.deleg_sig),
                        ("manifest.json", v.man_bytes), ("manifest.json.sig", v.man_sig),
                        ("fill_report.json", canonical(report))):

@@ -83,7 +83,7 @@ class Slow(Base, unittest.TestCase):
     def test_default_sizes_and_delays_come_from_system_random(self):
         f = Fetcher(self.lib, self.env.anchors, lambda h, p: None, ONION, mode=SLOW)
         self.assertIsInstance(f.rng, random.SystemRandom)
-        self.assertEqual((SLOW.blocks_min, SLOW.blocks_max, SLOW.delay_min, SLOW.delay_max), (1, 4, 2, 30))
+        self.assertEqual((SLOW.blocks_min, SLOW.blocks_max, SLOW.delay_min, SLOW.delay_max), (16, 16, 5, 15))
 
     def test_real_random_stays_inside_the_limits(self):
         f = self.slow(rng=random.SystemRandom())
@@ -94,7 +94,7 @@ class Slow(Base, unittest.TestCase):
         for a, b in zip(starts, sizes):
             self.assertEqual(a % BS, 0)
             self.assertTrue(b - a <= 2 * BS and (b % BS == 0 or b == SIZE))
-        self.assertTrue(all(2 <= s <= 30 or s <= 1.0 for s in self.sleeps))
+        self.assertTrue(all(2 <= s <= 30 or s <= 1.0 for s in self.sleeps))     # (the test's own mode, 2 to 30 s)
         self.installed_ok()
 
     def test_a_file_of_one_block_or_less_is_one_plain_request_even_in_slow_mode(self):
@@ -181,8 +181,8 @@ class Slow(Base, unittest.TestCase):
 
     def test_wrong_content_range_on_a_chunk_is_refused(self):
         self.onion.bad_range[self.url] = 1
-        with self.assertRaises(ServerError):
-            self.slow().run()
+        res = self.slow().run()                                              # the file is reported, the rest still arrives
+        self.assertEqual((res.status, res.failed), ("partial", [self.h[:8]]))
         self.assertFalse(os.path.exists(os.path.join(self.lib, *BIG.split("/"))))
 
     def test_416_on_a_chunk_starts_the_file_over_and_still_finishes(self):
@@ -201,8 +201,8 @@ class Slow(Base, unittest.TestCase):
 
     def test_a_server_that_keeps_a_bad_block_is_given_up_in_slow_mode_too(self):
         self.onion.overrides[self.url] = flip(self.data, 2 * BS + 10)
-        with self.assertRaises(HashMismatch):
-            self.slow(ScriptedRandom(sizes=[2] * 9)).run()
+        res = self.slow(ScriptedRandom(sizes=[2] * 9)).run()
+        self.assertEqual((res.status, res.failed), ("partial", [self.h[:8]]))
         self.assertEqual(read(self.part), self.data[:2 * BS])
 
     def test_a_server_that_ignores_ranges_still_gives_the_whole_file(self):
@@ -242,17 +242,17 @@ class Slow(Base, unittest.TestCase):
         for _p, h in self.onion.requests:
             self.assertTrue(set(h) <= ALLOWED_HEADERS, h)
         for p, h in self.onion.requests:
-            if p != self.url:
-                self.assertEqual(h.get("connection"), "close")               # everything but chunks as before
+            self.assertNotIn("connection", h)                                # one keep-alive connection throughout
 
     # -- fast mode is exactly today --
-    def test_fast_mode_is_one_plain_request_per_file_on_a_closing_connection(self):
+    def test_fast_mode_is_one_plain_request_per_file_on_one_kept_connection(self):
         self.fetcher().run()
         self.assertEqual(self.ranges(), [None])
         for _p, h in self.onion.requests:
-            self.assertEqual(h.get("connection"), "close")
+            self.assertNotIn("connection", h)
             self.assertTrue(set(h) <= ALLOWED_HEADERS)
-        self.assertEqual(len(set(self.onion.peers)), len(self.onion.peers))  # every request had its own connection
+        self.assertEqual(len(set(self.onion.peers)), 2)                      # the metadata's connection, then the files'
+        self.assertEqual(len(self.socks.connects), 2)
 
     def test_fast_by_name_gives_the_same_request_sequence_as_no_mode(self):
         self.fetcher().run()
@@ -378,8 +378,8 @@ class Slow(Base, unittest.TestCase):
         tor2 = os.path.join(lib2, ".library", "tor")
         write(os.path.join(tor2, "state"), b"guard data")
         self.onion.overrides[self.url] = flip(self.data, 5)
-        with self.assertRaises(HashMismatch):
-            self.slow(lib=lib2).run()
+        res = self.slow(lib=lib2).run()
+        self.assertEqual(res.failed, [self.h[:8]])
         self.assertEqual(read(os.path.join(tor2, "state")), b"guard data")
 
 
@@ -416,9 +416,9 @@ class Validation(unittest.TestCase):
             with self.assertRaises(ValueError, msg=str(args)):
                 DownloadMode(*args)
 
-    def test_average_rate_of_the_preset_is_about_a_third_of_a_mib_per_second(self):
-        r = SLOW.average_rate()
-        self.assertAlmostEqual(r / (1 << 20), 5.0 / 16.0, places=3)
+    def test_average_rate_follows_the_numbers(self):
+        self.assertAlmostEqual(SLOW.average_rate() / (1 << 20), 3.2, places=3)                     # 32 MiB per 10 s
+        self.assertAlmostEqual(DownloadMode(1, 4, 2, 30).average_rate() / (1 << 20), 5.0 / 16.0, places=3)
 
 
 if __name__ == "__main__":

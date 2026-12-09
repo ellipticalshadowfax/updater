@@ -134,10 +134,17 @@ and `sudo journalctl -b | grep -ci tor`. If tor lines still appear, switch to an
    curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/blocks/                                                # 404
    ```
    Download modes : `keepalive_timeout 120s;` in `server/nginx/nginx.conf` must stay above the longest pause of slow
-   mode (the client allows at most 100 s, the built-in preset pauses 2 to 30 s), because slow mode keeps one connection open
-   between chunks. If you want to limit load on the Pi, the simple tool is nginx itself and needs no client change: add
+   mode (the client allows at most 100 s and reuses a connection only if it was idle less than 90 s; the built-in preset pauses
+   5 to 15 s), because the client keeps one connection open between requests (fast mode too). If you want to limit load on the Pi, the simple tool is nginx itself and needs no client change: add
    `limit_rate 400k;` (bytes per second per connection) in the `location ~ "^/store/..."` block, `sudo nginx -t`, reload. That
    spreads load; it does not make downloads private. It is untested on a real Pi.
+   Load on the server: in Normal mode the user can choose 2 or 4 streams, so one client may hold up to 4 connections at once (Slow mode
+   and the list and notice fetches always use one). Each stream is a separate Tor circuit and so a separate connection to nginx. The
+   config sets `keepalive_timeout 120s`, `worker_processes 1` and `worker_connections 256`; it sets no `keepalive_requests`, `limit_conn` or
+   `limit_req`, so nginx's own default for `keepalive_requests` applies (verify what it is for your installed nginx version). A long
+   connection carries many requests, so if that default is low, check that the client's silent reconnect
+   (once per request) is enough, or raise `keepalive_requests`. This was never tested against the real server or a real Pi: no load
+   figures exist beyond a local test setup, so watch the first real updates (`ss -tn state established '( sport = :8080 )' | wc -l` on the Pi).
 3. Firewall: edit the `define` lines at the top of `server/firewall/nftables.conf` (`MGMT_NET`, `INFRA_NTP`, `INFRA_DNS`, `SSH_PORT`),
    copy to `/etc/nftables.conf`. **Lockout guard**: keep a second SSH session open, run
    `sudo nft -c -f /etc/nftables.conf` (syntax check), then
@@ -184,6 +191,14 @@ Pruning: store files no longer referenced by any manifest are NOT deleted automa
 manifest may still need them, and a wrong delete is a lot of re-upload over a slow link). When disk gets tight,
 compare `ls /srv/library/store` with the hashes in the current and previous `manifest.json` by hand and
 delete only files in neither. Write a prune script with a dry-run first if you need one.
+
+Build and fill notes (what changed for the publisher): `libsync build` reads each source file once, hashing it while it writes it into
+`store/`; there is no separate copy pass after hashing. On POSIX one `os.sync()` runs before the manifest is written; files above 1 MiB
+are flushed one by one, and where `os.sync` does not exist (Windows) every file is. A build that is refused after the copying (for
+example a bad `--supersedes` row or a bad sidecar link) can leave complete files in the output folder's `store/`. They are not harmful. `build` does not check the output folder (`release` does refuse a non-empty one): use a new, empty folder for each build, because files already in `store/` are kept, and a reused folder also keeps `store/` files and `blocks/` lists that the new manifest does not reference; `push.sh` uploads the whole `store/` and `blocks/` folders, so a later push would send them. `pairs` is quicker on large
+trees than it was (indexed name matching, same results); no timing of it on a real catalogue was taken. Timings: measured on an SSD with a
+synthetic 10,000-file library, build with store went from 63.5 s to 0.7 s; USB drives were not measured, and a per-file flush on USB is
+estimated, not measured, at 20 to 100 ms.
 
 ### A drive that already holds its files (manifest-only build, `adopt`, partial push)
 

@@ -206,6 +206,16 @@ class Screens(unittest.TestCase):
         r = self.L.check_choices(self.v2, None, cs, online=False)
         self.assertTrue(r.value.fits)
 
+    def test_fit_check_reports_its_phase_in_both_languages(self):
+        cs = self.review()
+        for lang in ("en", "es"):
+            self.L.set_language(lang)
+            seen = []
+            r = self.L.check_choices(self.v2, None, cs, online=False, progress=lambda f, text: seen.append(text))
+            self.assertTrue(r.ok)
+            self.assertEqual(seen, [self.L.t("progress.preview")])
+            self.assertNotEqual(self.L.t("changes.updates.checking"), "changes.updates.checking")
+
 
 # ---- the online flow, with the real core fetcher and the fake onion server --------------------------------------------
 class OnlineChoices(Base):
