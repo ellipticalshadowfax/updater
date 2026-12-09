@@ -29,26 +29,38 @@ Only Update online uses the internet. All other buttons work with no connection.
 
 ## Step by step: Update online
 
-1. Press Update online and wait for the connection (see above). The screen says "Looking for new things...", and shows when the drive was last checked.
+1. Press Update online and wait for the connection (see above). The window says "Looking for new things..." and the line under it says what the program is doing: first "Connecting to the network" with a percentage, then "Getting the list of what is new..." with a count such as 3 of 12, then "Comparing it with your library...". Cancel is there the whole time.
 2. If a newer version of the program itself exists, a question appears before anything is downloaded. See "Updating the program itself" below. Answer it and the update goes on.
 3. The window "Choose what to download" opens. At the top you can type in "Search by name" and use the "File type" list (the first choice is "All filetypes") to show one kind of file, for example EPUB. Clear empties the search.
 4. Tick the boxes of the groups you want. Click the arrow, or press the Right arrow key, to open a group and tick single files. Space ticks or unticks the line you are on. The columns show Name, Size, "On this drive" (for example 12 of 40) and Status. Status is "On your drive", "Will download" or "You removed it".
 5. Below the list, "Tick all found" and "Untick all found" act only on the files the search found. If a search finds too many, only the first ones are shown: type more to narrow it down.
 6. Look at the bar under the list. It says "Chosen to download: ..." and the free space left. "There is enough room." means you can go on. "This will not fit. You need ... more free space." means you must untick something or press Free up space, and the Download button stays off until it fits.
-7. Press Download now. Depending on the update, the screens "New editions of files you have" and "No longer offered" may come first (see "Changes in an update"). Decide on each, then press Continue.
-8. Watch the progress: "Downloading... 12 of 40". You can leave it running. Cancel asks first, then stops; what already arrived is kept and the next try carries on from there.
+7. Press Download now. Depending on the update, the screens "New editions of files you have" and "No longer offered" may come first (see "Changes in an update"). Decide on each, then press Continue. After New editions the window says "Checking your choices..." while the program checks that they fit in the free space.
+8. Watch the progress. The window says "Downloading... you can leave this running." and the line under it counts what has arrived, for example "Downloading... 340 MB of 1.2 GB". When the download is done the line changes to "Checking the files...", "Getting files ready..." and "Putting things in place...". You can leave it running. Cancel asks first, then stops; what already arrived is kept and the next try carries on from there.
 9. At the end you see "All done." with what was added, replaced, moved or set aside. If the update moved files, the button Show what moved lists them.
 
-Slow mode: before downloading you can choose Normal or "Slow (takes longer)". Slow mode asks for the files in random order with pauses, and shows "Waiting (slow mode)" with a countdown. See "What the server can see".
+If a download is interrupted (you pressed Cancel, the connection dropped), press Update online again. Files that already arrived are not fetched again, and a file that was half fetched carries on from where it stopped, so only the rest is fetched.
+
+If some files could not be fetched, the end of the update says so: "3 files could not be fetched. Everything else arrived. Press Update online again to fetch them." Everything else is already on your drive. Press Update online again, later if the connection is poor, and only those files are fetched.
+
+## Normal, Slow and streams
+
+At the bottom of the "Choose what to download" window, next to Download now, you can choose Normal or "Slow (takes longer)". The choice is for this update only and is not saved.
+
+- Normal asks for the files as fast as the connection allows. Below it a Streams choice of 1, 2 or 4 sets how many files are fetched at the same time. It starts at 1 for every update and is not saved. More streams are faster on a slow connection but use more of the server, so use more only when you need them. In one local test (a test Tor service and a stand-in server on one computer, two runs for each setting, with differences of 30 to 40% between runs) 2 streams were about 1.5 times faster than 1, and 4 were not clearly better than 2. Nothing was tested against the real server. The Streams choice is not used in Slow mode and is hidden while Slow is chosen.
+- Slow takes much longer. It fetches a larger file in pieces of up to 32 MiB with a pause of 5 to 15 seconds between pieces, and shows "Waiting (slow mode)" with a countdown. Small files (2 MiB or less) are fetched without pauses. The pauses alone limit it to about 12 GB an hour. It does not hide which files you ask for (see "What the server can see"). On a backup server it only makes the download take longer.
+
+When the program shows a one-screen summary of the download instead of a list to choose from, Slow mode adds a line with a time, for example "roughly 3 h 05 min". It is a rough estimate: it adds the pauses and the transfer of the data, and for the transfer it assumes a speed no higher than 100 KB/s, so a fast connection will finish sooner and a poor one later. The "Choose what to download" window shows no time. If the estimate is more than 24 hours, the summary adds that the real time is longer still, that Normal is much faster, and that the computer and the drive must stay connected for days.
 
 ## Freeing up space
 
-Free up space appears when there is not enough room. It also appears in My library.
+Free up space appears when there is not enough room, in the "Choose what to download" window and in the messages that say there is no room. It is also a button in My library.
 
-1. Press Free up space. The list starts with the things you will miss least.
-2. Tick what you are willing to remove. The text says how much more room you need and how much you selected, and tells you when "That is enough."
-3. Confirm. The space is freed right away. Removed things can come back with a later update (they show as "Removed" in My library, and Restore brings them back at the next update).
-4. Nothing is removed unless you tick it and confirm.
+1. Press Free up space. A window opens with a list of the sets on the drive: first what the publisher no longer offers, then video, audio, data and books, the biggest first in each kind. Nothing is ticked for you.
+2. Open a set with the arrow, or the Right arrow key, to see its folders and files. Click the box in the Remove column, or press Space, to tick. Ticking a set or a folder ticks everything in it. A box with a dash is a folder that is only partly ticked. A set marked "(whole set)" can only be removed as a whole. The search box ("Search by name") finds sets and files, and Clear empties it.
+3. The text at the bottom keeps a running total, for example "Ticked: 3.2 GB of the 5.1 GB you need.", with a bar, and tells you when "That is enough." Opened from My library, it shows what you ticked out of everything that can be removed.
+4. Remove and Cancel stay at the bottom of the window however small you make it. Remove is grey until you tick something. Press Remove and the program says how many sets will be removed and how much space it frees. Nothing is removed until you confirm. The space is freed right away.
+5. Removed things can come back with a later update (they show as "Removed" in My library, and Restore brings them back at the next update).
 
 You can do the same by hand in My library: select a line and press Remove. A set that must stay whole says "This set can only be removed or restored as a whole."
 
@@ -60,7 +72,7 @@ There are three ways to add things to this drive.
 - Add from USB or folder: copies from a stick or from a friend's pack. Nothing goes over the internet.
 - Make a pack for a friend: copies things from this drive for someone else.
 
-Every update is checked before anything on your drive changes. If an update stops half way, the next one carries on from where it stopped. An update never erases anything: files you tick for deletion are moved to the _Removed folder.
+Every update is checked before anything on your drive changes. If an update stops half way, the next one carries on from where it stopped. If a download is interrupted, Update online fetches only what is still missing. If it says that some files could not be fetched, everything else arrived: press Update online again to fetch them. An update never erases anything: files you tick for deletion are moved to the _Removed folder.
 
 ## Choosing what to download
 
@@ -101,7 +113,7 @@ The update server can see which files you ask for in a session, because the prog
 
 The risk is small but real. If someone took over a server and kept logs, they could see that a connection asked for a particular set of files, but never whose connection it was. A small hand-picked set of files stands out more than a request for everything.
 
-Slow mode asks in random order with pauses, which makes the pattern harder to read.
+Slow mode fetches larger files in small pieces with pauses between them. It spreads the traffic out over time and takes much longer. It does not hide which files you ask for.
 
 A backup server on the ordinary internet is different. The program always asks you first and tells you what that server can see.
 
@@ -117,7 +129,7 @@ Your library and your files are never touched by a program update. If a message 
 
 ## The privacy cost of choosing files
 
-Choosing only a few files has a small price. The update server sees the list of names you ask for, so a short hand-picked list stands out more than "everything". It never sees who you are. If this worries you, tick more than you need, or use Slow mode, which hides the pattern better. Both cost more time or space, never safety of your files.
+Choosing only a few files has a small price. The update server sees the list of names you ask for, so a short hand-picked list stands out more than "everything". It never sees who you are. If this worries you, tick more than you need. Slow mode spreads the requests out over time, but it does not hide which files you ask for. Ticking more costs time or space, never safety of your files.
 
 ## Check my drive, step by step
 
@@ -183,26 +195,38 @@ Solo Actualizar por internet usa internet. Los demás botones funcionan sin cone
 
 ## Paso a paso: Actualizar por internet
 
-1. Pulse Actualizar por internet y espere la conexión (vea arriba). La pantalla dice "Buscando novedades..." y muestra cuándo se revisó el disco por última vez.
+1. Pulse Actualizar por internet y espere la conexión (vea arriba). La ventana dice "Buscando novedades..." y la línea de abajo dice qué está haciendo el programa: primero "Conectando a la red" con un porcentaje, luego "Obteniendo la lista de novedades..." con una cuenta como 3 de 12, y luego "Comparándolo con su biblioteca...". Cancelar está ahí todo el tiempo.
 2. Si existe una versión más nueva del programa mismo, aparece una pregunta antes de descargar nada. Vea "Actualizar el programa mismo" más abajo. Respóndala y la actualización sigue.
 3. Se abre la ventana "Elegir qué descargar". Arriba puede escribir en "Buscar por nombre" y usar la lista "Tipo de archivo" (la primera opción es "Todos los tipos") para ver un solo tipo de archivo, por ejemplo EPUB. Borrar vacía la búsqueda.
 4. Marque las casillas de los grupos que quiera. Haga clic en la flecha, o pulse la flecha derecha, para abrir un grupo y marcar archivos sueltos. La barra espaciadora marca o desmarca la línea en que está. Las columnas muestran Nombre, Tamaño, "En este disco" (por ejemplo 12 de 40) y Estado. El estado es "En su disco", "Se descargará" o "Usted lo quitó".
 5. Bajo la lista, "Marcar todo lo encontrado" y "Desmarcar lo encontrado" actúan solo sobre los archivos que halló la búsqueda. Si una búsqueda halla demasiados, solo se muestran los primeros: escriba más para acotar.
 6. Mire la barra bajo la lista. Dice "Elegido para descargar: ..." y el espacio libre que queda. "Hay espacio suficiente." significa que puede seguir. "No cabe. Necesita ... más de espacio libre." significa que debe desmarcar algo o pulsar Liberar espacio, y el botón Descargar queda desactivado hasta que quepa.
-7. Pulse Descargar ahora. Según la actualización, pueden aparecer antes las pantallas "Ediciones nuevas de archivos que tiene" y "Ya no se ofrecen" (vea "Cambios en una actualización"). Decida en cada una y pulse Continuar.
-8. Mire el avance: "Descargando... 12 de 40". Puede dejarlo en marcha. Cancelar pregunta primero y luego detiene; lo que ya llegó se conserva y el siguiente intento continúa desde ahí.
+7. Pulse Descargar ahora. Según la actualización, pueden aparecer antes las pantallas "Ediciones nuevas de archivos que tiene" y "Ya no se ofrecen" (vea "Cambios en una actualización"). Decida en cada una y pulse Continuar. Después de Ediciones nuevas la ventana dice "Revisando sus elecciones..." mientras el programa comprueba que quepan en el espacio libre.
+8. Mire el avance. La ventana dice "Descargando... puede dejarlo funcionando." y la línea de abajo cuenta lo que ha llegado, por ejemplo "Descargando... 340 MB de 1,2 GB". Cuando termina la descarga, la línea cambia a "Revisando los archivos...", "Preparando los archivos..." y "Colocando todo en su sitio...". Puede dejarlo en marcha. Cancelar pregunta primero y luego detiene; lo que ya llegó se conserva y el siguiente intento continúa desde ahí.
 9. Al final verá "Listo." con lo que se agregó, reemplazó, movió o apartó. Si la actualización movió archivos, el botón Ver qué se movió los muestra.
 
-Modo lento: antes de descargar puede elegir Normal o "Lento (tarda más)". El modo lento pide los archivos en orden aleatorio y con pausas, y muestra "Esperando (modo lento)" con una cuenta atrás. Vea "Lo que puede ver el servidor".
+Si una descarga se interrumpe (pulsó Cancelar, se cortó la conexión), pulse Actualizar por internet otra vez. Los archivos que ya llegaron no se vuelven a pedir, y un archivo que quedó a medias continúa desde donde se quedó, así que solo se pide lo que falta.
+
+Si no se pudieron obtener algunos archivos, el final de la actualización lo dice: "No se pudieron obtener 3 archivos. Todo lo demás llegó. Pulse Actualizar por internet otra vez para obtenerlos." Todo lo demás ya está en su disco. Pulse Actualizar por internet otra vez, más tarde si la conexión es mala, y solo se piden esos archivos.
+
+## Normal, Lento y flujos
+
+Abajo en la ventana "Elegir qué descargar", junto a Descargar ahora, puede elegir Normal o "Lento (tarda más)". La elección vale solo para esta actualización y no se guarda.
+
+- Normal pide los archivos lo más rápido que permita la conexión. Debajo, la opción Flujos de 1, 2 o 4 fija cuántos archivos se piden a la vez. Empieza en 1 en cada actualización y no se guarda. Más flujos van más rápido en una conexión lenta pero usan más recursos del servidor, así que use más solo si lo necesita. En una prueba local (un servicio Tor de prueba y un servidor de imitación en un solo equipo, dos pruebas por cada ajuste, con diferencias de 30 a 40% entre pruebas) 2 flujos fueron cerca de 1,5 veces más rápidos que 1, y 4 no fueron claramente mejores que 2. No se probó nada con el servidor real. La opción Flujos no se usa en el modo Lento y se oculta mientras está elegido Lento.
+- Lento tarda mucho más. Pide un archivo grande por partes de hasta 32 MiB, con una pausa de 5 a 15 segundos entre partes, y muestra "Esperando (modo lento)" con una cuenta atrás. Los archivos pequeños (2 MiB o menos) se piden sin pausas. Solo las pausas lo limitan a unos 12 GB por hora. No oculta qué archivos pide usted (vea "Lo que puede ver el servidor"). En un servidor de respaldo solo hace que la descarga tarde más.
+
+Cuando el programa muestra un resumen de una pantalla de la descarga en vez de una lista para elegir, el modo Lento añade una línea con un tiempo, por ejemplo "aproximadamente 3 h 05 min". Es una estimación aproximada: suma las pausas y la transferencia de los datos, y para la transferencia supone una velocidad no mayor de 100 KB/s, así que una conexión rápida terminará antes y una mala después. La ventana "Elegir qué descargar" no muestra ningún tiempo. Si la estimación pasa de 24 horas, el resumen añade que el tiempo real será aún mayor, que Normal es mucho más rápido y que el equipo y el disco deben seguir conectados durante días.
 
 ## Liberar espacio
 
-Liberar espacio aparece cuando no hay suficiente lugar. También aparece en Mi biblioteca.
+Liberar espacio aparece cuando no hay suficiente lugar, en la ventana "Elegir qué descargar" y en los mensajes que dicen que no hay espacio. También es un botón en Mi biblioteca.
 
-1. Pulse Liberar espacio. La lista empieza por lo que menos echará de menos.
-2. Marque lo que esté dispuesto a quitar. El texto dice cuánto espacio más necesita y cuánto ha elegido, y avisa cuando "Con eso basta."
-3. Confirme. El espacio se libera de inmediato. Lo quitado puede volver con una actualización posterior (aparece como "Quitado" en Mi biblioteca, y Recuperar lo trae de vuelta en la próxima actualización).
-4. No se quita nada a menos que usted lo marque y confirme.
+1. Pulse Liberar espacio. Se abre una ventana con una lista de los conjuntos del disco: primero lo que el editor ya no ofrece, luego video, audio, datos y libros, y en cada tipo primero lo más grande. No se marca nada por usted.
+2. Abra un conjunto con la flecha, o con la flecha derecha, para ver sus carpetas y archivos. Haga clic en la casilla de la columna Quitar, o pulse Espacio, para marcar. Marcar un conjunto o una carpeta marca todo lo que contiene. Una casilla con un guion es una carpeta marcada solo en parte. Un conjunto marcado "(conjunto completo)" solo se puede quitar completo. El cuadro de búsqueda ("Buscar por nombre") halla conjuntos y archivos, y Borrar lo vacía.
+3. El texto de abajo lleva una cuenta, por ejemplo "Marcado: 3,2 GB de los 5,1 GB que necesita.", con una barra, y avisa cuando "Con eso basta." Si se abrió desde Mi biblioteca, muestra lo marcado frente a todo lo que se puede quitar.
+4. Quitar y Cancelar quedan abajo en la ventana por pequeña que la ponga. Quitar está gris hasta que marque algo. Pulse Quitar y el programa dice cuántos conjuntos se quitarán y cuánto espacio se libera. No se quita nada hasta que confirme. El espacio se libera de inmediato.
+5. Lo quitado puede volver con una actualización posterior (aparece como "Quitado" en Mi biblioteca, y Recuperar lo trae de vuelta en la próxima actualización).
 
 Puede hacer lo mismo a mano en Mi biblioteca: elija una línea y pulse Quitar. Un conjunto que debe quedar entero dice "Este conjunto solo se puede quitar o recuperar completo."
 
@@ -214,7 +238,7 @@ Hay tres formas de agregar cosas a este disco.
 - Agregar desde USB o carpeta: copia desde una memoria o desde el paquete de un amigo. No se usa internet.
 - Hacer un paquete para un amigo: copia cosas de este disco para otra persona.
 
-Cada actualización se comprueba antes de cambiar algo en su disco. Si una actualización se corta a la mitad, la siguiente continúa desde donde quedó. Una actualización nunca borra nada: los archivos que usted marque para quitar pasan a la carpeta _Removed.
+Cada actualización se comprueba antes de cambiar algo en su disco. Si una actualización se corta a la mitad, la siguiente continúa desde donde quedó. Si una descarga se interrumpe, Actualizar por internet solo pide lo que aún falta. Si dice que no se pudieron obtener algunos archivos, todo lo demás llegó: pulse Actualizar por internet otra vez para obtenerlos. Una actualización nunca borra nada: los archivos que usted marque para quitar pasan a la carpeta _Removed.
 
 ## Elegir qué descargar
 
@@ -255,7 +279,7 @@ El servidor de actualizaciones puede ver qué archivos pide usted en una sesión
 
 El riesgo es pequeño pero real. Si alguien se apoderara de un servidor y guardara registros, podría ver que una conexión pidió un conjunto concreto de archivos, pero nunca de quién era esa conexión. Un conjunto pequeño de archivos elegidos a mano destaca más que pedirlo todo.
 
-El modo lento pide en orden aleatorio y con pausas, lo que hace más difícil leer el patrón.
+El modo lento pide los archivos más grandes en trozos pequeños, con pausas entre ellos. Reparte el tráfico en el tiempo y tarda mucho más. No oculta qué archivos pide usted.
 
 Un servidor de respaldo en internet normal es distinto. El programa siempre le pregunta antes y le dice qué puede ver ese servidor.
 
@@ -271,7 +295,7 @@ Una actualización del programa nunca toca su biblioteca ni sus archivos. Si un 
 
 ## El costo en privacidad de elegir archivos
 
-Elegir pocos archivos tiene un precio pequeño. El servidor de actualizaciones ve la lista de nombres que usted pide, así que una lista corta elegida a mano destaca más que "todo". Nunca ve quién es usted. Si esto le preocupa, marque más de lo que necesita o use el modo lento, que oculta mejor el patrón. Ambas cosas cuestan más tiempo o espacio, nunca la seguridad de sus archivos.
+Elegir pocos archivos tiene un precio pequeño. El servidor de actualizaciones ve la lista de nombres que usted pide, así que una lista corta elegida a mano destaca más que "todo". Nunca ve quién es usted. Si esto le preocupa, marque más de lo que necesita. El modo lento reparte las peticiones en el tiempo, pero no oculta qué archivos pide usted. Marcar más cuesta tiempo o espacio, nunca la seguridad de sus archivos.
 
 ## Revisar mi disco, paso a paso
 
