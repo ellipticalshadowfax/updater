@@ -195,8 +195,7 @@ delete only files in neither. Write a prune script with a dry-run first if you n
 Build and fill notes (what changed for the publisher): `libsync build` reads each source file once, hashing it while it writes it into
 `store/`; there is no separate copy pass after hashing. On POSIX one `os.sync()` runs before the manifest is written; files above 1 MiB
 are flushed one by one, and where `os.sync` does not exist (Windows) every file is. A build that is refused after the copying (for
-example a bad `--supersedes` row or a bad sidecar link) can leave complete files in the output folder's `store/`. They are not harmful, but the
-`build` does not check the output folder (`release` does refuse a non-empty one): use a new, empty folder for each build, because files already in `store/` are kept. `pairs` is quicker on large
+example a bad `--supersedes` row or a bad sidecar link) can leave complete files in the output folder's `store/`. They are not harmful. `build` does not check the output folder (`release` does refuse a non-empty one): use a new, empty folder for each build, because files already in `store/` are kept. `pairs` is quicker on large
 trees than it was (indexed name matching, same results); no timing of it on a real catalogue was taken. Timings: measured on an SSD with a
 synthetic 10,000-file library, build with store went from 63.5 s to 0.7 s; USB drives were not measured, and a per-file flush on USB is
 estimated, not measured, at 20 to 100 ms.
