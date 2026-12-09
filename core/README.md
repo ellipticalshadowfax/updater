@@ -208,9 +208,10 @@ it is malformed (bad format, bad hash, bad path).
    raises `BadStagedFile` before any journal exists.
 2. Make the staged data durable. Where `os.sync` exists (`_BATCH_SYNC`, POSIX) the staged copies are written without a flush each and one
    `os.sync()` covers the whole batch; the meta files are still fsynced one by one. Where it does not (Windows) every copied file is
-   fsynced as it is written, and the staging folder entry is fsynced at the end (`_make_durable`). Windows has no one-call equivalent
+   fsynced as it is written, and `_make_durable` also tries to fsync the staging folder (best effort: `util._fsync_dir` ignores an `OSError`, and this was not tested on Windows, so a directory-entry flush there is not confirmed). Windows has no one-call equivalent
    of `os.sync()`; a flush benchmark for it (`tools/flushbench.py`) has not produced results yet. Hard-linked pack files are not
-   flushed by `commit`; the downloader fsyncs each file it writes (`Fetcher._transfer`).
+   flushed by `commit`; the downloader fsyncs each file's content before it is renamed into `store/` (`Fetcher._transfer`), and on POSIX the
+   single `os.sync()` flushes linked files too.
 3. Write `.library/journal.json` (`{"format":1,"ops":[...]}`) with `util.atomic_write` (temp file, fsync, `os.replace`, directory fsync).
    The journal records paths and sizes only, no file hashes.
 4. Replay the ops in this order, each idempotent because it checks whether its source still exists: `aside` (repair only: damaged file
@@ -250,8 +251,8 @@ store has not already marked that hash as missing (`store.memo`), `import_pack` 
 
 **The verified-file record, `<pack>/.verified.json`.** `{"format":1, "manifest": sha256 of the manifest bytes in force, "files":
 {sha256: [size, mtime_ns, st_ino, st_dev]}}`. Only the online downloader writes it (`Fetcher._note_verified` when a file has passed its
-whole-file hash, `_save_verified` through `importer.write_verified`, atomic). It is cleared when `download_needed` starts and when new
-metadata is staged, and written again when the call ends, so it lists only files verified in the current run; with no files it is
+whole-file hash, `_save_verified` through `importer.write_verified`, atomic). It is cleared when `download_needed` starts; staging the metadata (`stage_metadata`, after the download in `run()`) rewrites it from the files
+verified so far, which binds it to the staged manifest, and it is written again when the call ends, so it lists only files verified in the current run; with no files it is
 removed. The importer reads it (`_load_verified`, `_trusted`) only for `consume=True` imports that hard-link: USB and friend packs and
 copied files are always hashed. An entry is used only when the record's manifest hash equals the manifest being imported, the file comes
 from `<pack>/store/<hash>` for exactly the hash the plan expects (never a library file or local duplicate), the recorded size equals the
@@ -590,8 +591,8 @@ package; `packaging/check_build.py` fails a build that contains `tools/`. It tak
 line, refuses to write inside a drive or library folder, stores no relay fingerprints and no onion addresses, and writes
 one small JSON file per run that the operator deletes after reading it. Per run it records streams opened, circuits built
 (counted from Tor's CIRC events), bytes, total seconds and, if given, the Pi's CPU percentage. Compare: fast against
-slow, and keep-alive against a reconnect per chunk (`--connection reconnect`), on the same file. No result is claimed
-anywhere in this repository.
+slow, and keep-alive against a reconnect per chunk (`--connection reconnect`), on the same file. No result of this harness (streams or circuits
+per gigabyte) is claimed anywhere in this repository; the measurements quoted in this file come from other runs and are labelled where they appear.
 
 `tools/flushbench.py` (Windows NTFS; also runs on Linux) times the staging flush strategies: none, per file (what Windows does
 today), worker threads, big files only, and one volume flush (needs an administrator prompt). It creates and deletes one folder named
