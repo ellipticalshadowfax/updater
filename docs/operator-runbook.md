@@ -141,10 +141,10 @@ and `sudo journalctl -b | grep -ci tor`. If tor lines still appear, switch to an
    Load on the server: in Normal mode the user can choose 2 or 4 streams, so one client may hold up to 4 connections at once (Slow mode
    and the list and notice fetches always use one). Each stream is a separate Tor circuit and so a separate connection to nginx. The
    config sets `keepalive_timeout 120s`, `worker_processes 1` and `worker_connections 256`; it sets no `keepalive_requests`, `limit_conn` or
-   `limit_req`, so nginx's own default for `keepalive_requests` applies (1000 in nginx 1.19.10 and later, 100 before: check your version). A long
-   connection carries many requests, so if your nginx is old enough to close after 100 requests, check that the client's silent reconnect
-   (once per request) is enough, or raise `keepalive_requests`. This was never tested against the real server or a real Pi: the only load
-   figures are from a local test setup, so watch the first real updates (`ss -tn state established '( sport = :8080 )' | wc -l` on the Pi).
+   `limit_req`, so nginx's own default for `keepalive_requests` applies (verify what it is for your installed nginx version). A long
+   connection carries many requests, so if that default is low, check that the client's silent reconnect
+   (once per request) is enough, or raise `keepalive_requests`. This was never tested against the real server or a real Pi: no load
+   figures exist beyond a local test setup, so watch the first real updates (`ss -tn state established '( sport = :8080 )' | wc -l` on the Pi).
 3. Firewall: edit the `define` lines at the top of `server/firewall/nftables.conf` (`MGMT_NET`, `INFRA_NTP`, `INFRA_DNS`, `SSH_PORT`),
    copy to `/etc/nftables.conf`. **Lockout guard**: keep a second SSH session open, run
    `sudo nft -c -f /etc/nftables.conf` (syntax check), then
@@ -196,7 +196,7 @@ Build and fill notes (what changed for the publisher): `libsync build` reads eac
 `store/`; there is no separate copy pass after hashing. On POSIX one `os.sync()` runs before the manifest is written; files above 1 MiB
 are flushed one by one, and where `os.sync` does not exist (Windows) every file is. A build that is refused after the copying (for
 example a bad `--supersedes` row or a bad sidecar link) can leave complete files in the output folder's `store/`. They are not harmful, but the
-command refuses a used output folder, so delete that folder (or use a new one) before running it again. `pairs` is quicker on large
+`build` does not check the output folder (`release` does refuse a non-empty one): use a new, empty folder for each build, because files already in `store/` are kept. `pairs` is quicker on large
 trees than it was (indexed name matching, same results); no timing of it on a real catalogue was taken. Timings: measured on an SSD with a
 synthetic 10,000-file library, build with store went from 63.5 s to 0.7 s; USB drives were not measured, and a per-file flush on USB is
 estimated, not measured, at 20 to 100 ms.
