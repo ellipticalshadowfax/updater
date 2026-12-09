@@ -210,7 +210,7 @@ it is malformed (bad format, bad hash, bad path).
    `os.sync()` covers the whole batch; the meta files are still fsynced one by one. Where it does not (Windows) every copied file is
    fsynced as it is written, and `_make_durable` also tries to fsync the staging folder (best effort: `util._fsync_dir` ignores an `OSError`, and this was not tested on Windows, so a directory-entry flush there is not confirmed). Windows has no one-call equivalent
    of `os.sync()`; a flush benchmark for it (`tools/flushbench.py`) has not produced results yet. Hard-linked pack files are not
-   flushed by `commit`; the downloader fsyncs each file's content before it is renamed into `store/` (`Fetcher._transfer`), and on POSIX the
+   flushed by `commit`; the downloader fsyncs each file's content in `Fetcher._transfer` and the caller renames it into `store/` (`core/fetch/downloader.py`), and on POSIX the
    single `os.sync()` flushes linked files too.
 3. Write `.library/journal.json` (`{"format":1,"ops":[...]}`) with `util.atomic_write` (temp file, fsync, `os.replace`, directory fsync).
    The journal records paths and sizes only, no file hashes.
@@ -299,7 +299,7 @@ files already on the drive. Code: `libsync/adopt.py`, tests `tests/test_adopt.py
 
 - `build` (`libsync/build.py`, `stored()`) and `fill` (`fill_pack`) read each source file once through `libsync/fastcopy.copy_hashing`:
   the file is hashed (and, over the block size, its block list taken) while it is written to `store/.<pid>-<n>.tmp` (build) or
-  `store/<hash>.tmp` (fill), then renamed to `store/<hash>`. A hash already in `store/` keeps the stored file. `fill` does not hash
+  `store/<hash>.tmp` (fill), then renamed to `store/<hash>`. In `build`, a hash already in `store/` keeps the stored file; `fill` always replaces it (`os.replace`). `fill` does not hash
   (`hash_it=False`): the donor's files are copied as they are, then imported by the friend's drive, which hashes them against the manifest.
   `--known-hashes` skips hashing for the paths it lists.
 - Durability rule (`fastcopy` docstring): the data must be on disk before the manifest that names it. Files over `FSYNC_ABOVE` (1 MiB)
@@ -325,7 +325,7 @@ random share (default 5 percent, by files, chosen with `random.SystemRandom`) ha
 full, but skips a file an earlier `--resume` run verified when its size, modified time and expected hash all match; the record is
 `.library/check-state.json` (`{"format":1,"files":{path:[size,mtime_ns,sha256]}}`, never in `state.json`), written only by `--resume`
 runs, as a checkpoint (`check.CHECKPOINT_SECONDS` = 60 s or `CHECKPOINT_FILES` = 2000 newly hashed files, whichever comes first, each
-an atomic save) and again when the run ends or is cancelled, so a power cut loses at most that much work; a damaged or missing file loses
+an atomic save) and again when the run ends or is cancelled. The time test runs only after a file finishes hashing, so one very large file can take longer than that between saves, and a file counts only after it hashed OK in a `--resume` run. A power cut therefore loses the files verified since the last save, not a fixed amount of work; a damaged or missing file loses
 its entry. Quick and sample cannot prove the
 bytes of files they did not hash (a flipped byte outside the sample is not seen); the output and `--help` say so. The report
 carries `mode`, `hashed_files`, `hashed_bytes`, `hashed` and `skipped_verified`. `verify_library(lib, anchors, progress=None, mode="full",
@@ -597,7 +597,7 @@ per gigabyte) is claimed anywhere in this repository; the measurements quoted in
 `tools/flushbench.py` (Windows NTFS; also runs on Linux) times the staging flush strategies: none, per file (what Windows does
 today), worker threads, big files only, and one volume flush (needs an administrator prompt). It creates and deletes one folder named
 `_flushbench_<pid>` inside the target folder and touches nothing else. It is built to `flushbench.exe` by
-`.github/workflows/build-flushbench.yml` (branch `flushbench-ci`); it has not produced results yet.
+`.github/workflows/build-flushbench.yml`; run it manually from the Actions tab (`workflow_dispatch`). It has not produced results yet.
 
 ## Running the tests under Python 3.8
 

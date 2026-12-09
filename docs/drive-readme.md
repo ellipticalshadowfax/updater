@@ -48,7 +48,7 @@ If some files could not be fetched, the end of the update says so: "3 files coul
 At the bottom of the "Choose what to download" window, next to Download now, you can choose Normal or "Slow (takes longer)". The choice is for this update only and is not saved.
 
 - Normal asks for the files as fast as the connection allows. Below it a Streams choice of 1, 2 or 4 sets how many files are fetched at the same time. It starts at 1 for every update and is not saved. More streams are faster on a slow connection but use more of the server, so use more only when you need them. In one local test (a test Tor service and a stand-in server on one computer, two runs for each setting, with differences of 30 to 40% between runs) 2 streams were about 1.5 times faster than 1, and 4 were not clearly better than 2. Nothing was tested against the real server. The Streams choice is not used in Slow mode and is hidden while Slow is chosen.
-- Slow takes much longer. It fetches a larger file in pieces of 32 MiB with a pause of 5 to 15 seconds between pieces, and shows "Waiting (slow mode)" with a countdown during each pause. A file of 32 MiB or less is fetched in one piece with no pause, and nothing pauses between files. For large files the pauses alone limit it to about 12 GB an hour. It does not hide which files you ask for (see "What the server can see"). On a backup server it only makes the download take longer.
+- Slow takes much longer. It fetches a larger file in pieces of 32 MiB (at the usual 2 MiB block size) with a pause of 5 to 15 seconds between pieces, and shows "Waiting (slow mode)" with a countdown during each pause. A file of 32 MiB or less is fetched in one piece with no pause, and nothing pauses between files. For large files the pauses alone limit it to about 12 GB an hour. It does not hide which files you ask for (see "What the server can see"). On a backup server it only makes the download take longer.
 
 Whenever Slow is offered, the notes at the top of the "Choose what to download" window (and of the one-screen summary the program shows when there is no list to choose from) include a line with the time Slow mode would take, for example "roughly 3 h 05 min". The line is there whether Normal or Slow is chosen. It is a rough estimate: it adds the pauses and the transfer of the data, and for the transfer it assumes a speed no higher than 100 KB/s, so a fast connection will finish sooner and a poor one later. If the estimate is more than 24 hours, the notes add that the real time is longer still, that Normal is much faster, and that the computer and the drive must stay connected for days.
 
@@ -113,7 +113,7 @@ The update server can see which files you ask for in a session, because the prog
 
 The risk is small but real. If someone took over a server and kept logs, they could see that a connection asked for a particular set of files, but never whose connection it was. A small hand-picked set of files stands out more than a request for everything.
 
-Slow mode fetches larger files in small pieces with pauses between them. It spreads the traffic out over time and takes much longer. It does not hide which files you ask for.
+Slow mode fetches larger files in pieces with pauses between them. It spreads the traffic out over time and takes much longer. It does not hide which files you ask for.
 
 A backup server on the ordinary internet is different. The program always asks you first and tells you what that server can see.
 
@@ -214,7 +214,7 @@ Si no se pudieron obtener algunos archivos, el final de la actualización lo dic
 Abajo en la ventana "Elegir qué descargar", junto a Descargar ahora, puede elegir Normal o "Lento (tarda más)". La elección vale solo para esta actualización y no se guarda.
 
 - Normal pide los archivos lo más rápido que permita la conexión. Debajo, la opción Flujos de 1, 2 o 4 fija cuántos archivos se piden a la vez. Empieza en 1 en cada actualización y no se guarda. Más flujos van más rápido en una conexión lenta pero usan más recursos del servidor, así que use más solo si lo necesita. En una prueba local (un servicio Tor de prueba y un servidor de imitación en un solo equipo, dos pruebas por cada ajuste, con diferencias de 30 a 40% entre pruebas) 2 flujos fueron cerca de 1,5 veces más rápidos que 1, y 4 no fueron claramente mejores que 2. No se probó nada con el servidor real. La opción Flujos no se usa en el modo Lento y se oculta mientras está elegido Lento.
-- Lento tarda mucho más. Pide un archivo grande por partes de 32 MiB, con una pausa de 5 a 15 segundos entre partes, y muestra "Esperando (modo lento)" con una cuenta atrás durante cada pausa. Un archivo de 32 MiB o menos se pide de una sola vez, sin pausa, y no hay pausa entre archivos. En los archivos grandes, solo las pausas lo limitan a unos 12 GB por hora. No oculta qué archivos pide usted (vea "Lo que puede ver el servidor"). En un servidor de respaldo solo hace que la descarga tarde más.
+- Lento tarda mucho más. Pide un archivo grande por partes de 32 MiB (con el tamaño de bloque habitual de 2 MiB), con una pausa de 5 a 15 segundos entre partes, y muestra "Esperando (modo lento)" con una cuenta atrás durante cada pausa. Un archivo de 32 MiB o menos se pide de una sola vez, sin pausa, y no hay pausa entre archivos. En los archivos grandes, solo las pausas lo limitan a unos 12 GB por hora. No oculta qué archivos pide usted (vea "Lo que puede ver el servidor"). En un servidor de respaldo solo hace que la descarga tarde más.
 
 Siempre que se ofrece el modo Lento, las notas de arriba de la ventana "Elegir qué descargar" (y del resumen de una pantalla que el programa muestra cuando no hay lista para elegir) incluyen una línea con el tiempo que tardaría el modo Lento, por ejemplo "aproximadamente 3 h 05 min". La línea está tanto si se elige Normal como Lento. Es una estimación aproximada: suma las pausas y la transferencia de los datos, y para la transferencia supone una velocidad no mayor de 100 KB/s, así que una conexión rápida terminará antes y una mala después. Si la estimación pasa de 24 horas, las notas añaden que el tiempo real será aún mayor, que Normal es mucho más rápido y que el equipo y el disco deben seguir conectados durante días.
 
@@ -279,7 +279,7 @@ El servidor de actualizaciones puede ver qué archivos pide usted en una sesión
 
 El riesgo es pequeño pero real. Si alguien se apoderara de un servidor y guardara registros, podría ver que una conexión pidió un conjunto concreto de archivos, pero nunca de quién era esa conexión. Un conjunto pequeño de archivos elegidos a mano destaca más que pedirlo todo.
 
-El modo lento pide los archivos más grandes en trozos pequeños, con pausas entre ellos. Reparte el tráfico en el tiempo y tarda mucho más. No oculta qué archivos pide usted.
+El modo lento pide los archivos más grandes en trozos, con pausas entre ellos. Reparte el tráfico en el tiempo y tarda mucho más. No oculta qué archivos pide usted.
 
 Un servidor de respaldo en internet normal es distinto. El programa siempre le pregunta antes y le dice qué puede ver ese servidor.
 

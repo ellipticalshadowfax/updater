@@ -57,6 +57,8 @@ cd $REPO      && $PY -m unittest discover -s launcher/tests -t . # launcher (mod
 The Tk tests need a display and are skipped without one. To run them without windows appearing on your desktop, use a nested
 X server (never your real display):
 
+Xephyr must be installed first (the package name depends on your distribution). It needs a moment to start before the first test run uses it.
+
 ```bash
 Xephyr :99 -screen 1280x900 -ac -no-host-grab &
 DISPLAY=:99 $PY tools/run_tests.py $PY
@@ -302,7 +304,7 @@ pointed at the production service. `tools/` is on the build checker's never-ship
 
 `tools/flushbench.py` measures how long writing the same files takes with different flush strategies (`none`, `per-file`,
 `threads-N`, `big-only`, `volume`) on a given drive; it writes a results text file. Windows keeps a flush per file in the staging
-step, because it has no one-call equivalent of `os.sync()`; this tool is meant to show what that costs. Run it as
+step, because it has no such call that works without administrator rights (the volume mode is the closest candidate); this tool is meant to show what that costs. Run it as
 `python tools/flushbench.py <TARGET_FOLDER> [--small N] [--big MB] [--runs R] [--out FILE]`. It only creates one new folder,
 `_flushbench_<pid>`, inside the folder you give it, writes there and deletes it again; it touches nothing else on the drive and
 refuses to run if the folder does not exist. The `volume` mode needs an administrator prompt and is skipped if not permitted.
