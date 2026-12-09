@@ -20,17 +20,18 @@ detailed reference for each area.
 | `paths` | NTFS-safe relative path validation; names `META` (`.library`), `REMOVED` (`_Removed`), `.yours` |
 | `keys` | root + backup root -> delegated signing key; serial, expiry; `verify_root_signature` (root/backup root only) |
 | `manifest` | format v1 parsing, strict collection checks, `collection_default`, `valid_links`, `load_verified` |
-| `build` | publisher: spec + source tree -> signed pack (`store/`, optional `blocks/`), `--manifest-only` |
+| `build` | publisher: spec + source tree -> signed pack (`store/`, optional `blocks/`), `--manifest-only`; one read per file (see "Publisher side: one-pass build and fill") |
 | `amend` | add collections/files to an existing signed manifest and re-sign; delta output (new files only) |
 | `blocks` | block-hash lists (`bs`/`bh`) served at `/blocks/<hash>` |
 | `release` | publisher gate: build, verify with client code, scan for forbidden names, optional push |
 | `request` / `fill` | friend request and donor pack (offline sharing) |
+| `fastcopy` | publisher-side streaming copy (`copy_hashing`, `sync_all`) used by `build` and `fill` |
 | `plan` / `commit` / `importer` | reconcile; crash-safe journaled commit; import, preview, `recover`, `changes` |
 | `selection` | what the drive wants (`wanted`, `wanted_known`); statuses, defaults, `freeze_current` |
 | `changes` | `Changes` lists (new/updated/moved/removed) and the apply `Summary`; `kept_files` |
 | `supersedes` / `pairs` / `report` | publisher pair files and notes (`read_pairs`, `build_entries`); the `pairs` suggestion helper; the drive's `_Removed/WHAT CHANGED.txt` |
 | `adopt` | record files already on a drive as installed |
-| `library` | user removal (tombstones), restore, status |
+| `library` | user removal (tombstones), restore, status; `remove_batch` removes many files and collections in one pass |
 | `check` | "Check my drive": quick / sample / full / resume verify, and repair; `check-state.json` |
 | `state` | `.library/state.json` load/save/validate; `live_entries`, `present` |
 | `endpoints` | root-signed server list (`System/endpoints.json`) |
@@ -50,9 +51,10 @@ Trust chain: clients embed `root` and `backup_root` public keys. Either root sig
 `delegation.json`, `.sig`, `store/<sha256>`. Clients reject delegations below the highest serial seen
 (this retires a compromised signing key) and past `expires`.
 
-Crash safety: an import stages files in `.library/staging/`, writes `.library/journal.json` atomically, then
-replays idempotent steps. Interrupted before the journal: nothing changed. After: finished by
-`importer.recover(lib)`, which every entry point calls first. User files in the way become `<name>.yours`.
+Crash safety: an import stages files in `.library/staging/` (hashing each against the manifest while it is copied), makes the
+staged data durable, writes `.library/journal.json` atomically, then replays idempotent steps. Interrupted before the journal: nothing
+changed. After: finished by `importer.recover(lib)`, which every entry point calls first. User files in the way become `<name>.yours`.
+Details in "Crash safety and the journal".
 
 ## CLI reference
 
@@ -199,13 +201,32 @@ it is malformed (bad format, bad hash, bad path).
 
 ## Crash safety and the journal
 
-`libsync/commit.py`: (1) new files are copied (or hard-linked, `link=True`) into `.library/staging/<n>`, metadata into `staging/meta-<n>`;
-(2) `.library/journal.json` (`{"format":1,"ops":[...]}`) is written with `util.atomic_write` (temp file, fsync, `os.replace`, directory
-fsync); (3) the ops are replayed in this order, each idempotent because it checks whether its source still exists: `aside` (repair only:
-damaged file -> `<name>.yours`), `retire` (to `_Removed/`), `move`, `place` (staging file -> final path, `old` = size of what it replaces), `meta`
-(metadata files, `state.json` last); (4) the journal and `staging/` are removed. Op shapes: `["aside"|"retire", rel, size]`,
-`["move", src, dst, old|null]`, `["place", "<n>", rel, old|null]`, `["meta", "meta-<n>", final]`, where `final` is one of the five names in
-`commit.META_TARGETS`. Paths are re-validated and the structure is checked before replay.
+`libsync/commit.py`, in this order:
+1. Stage. New files are copied (or hard-linked, `link=True`) into `.library/staging/<n>`, metadata into `staging/meta-<n>`. Each copied
+   file is hashed against the manifest hash while it streams (one read; `util.copy_file(digest=...)`). A linked pack file is read once
+   to check it, unless the verified-file record vouches for it (see "The verified-file record"). A mismatch deletes the staged file and
+   raises `BadStagedFile` before any journal exists.
+2. Make the staged data durable. Where `os.sync` exists (`_BATCH_SYNC`, POSIX) the staged copies are written without a flush each and one
+   `os.sync()` covers the whole batch; the meta files are still fsynced one by one. Where it does not (Windows) every copied file is
+   fsynced as it is written, and the staging folder entry is fsynced at the end (`_make_durable`). Windows has no one-call equivalent
+   of `os.sync()`; a flush benchmark for it (`tools/flushbench.py`) has not produced results yet. Hard-linked pack files are not
+   flushed by `commit`; the downloader fsyncs each file it writes (`Fetcher._transfer`).
+3. Write `.library/journal.json` (`{"format":1,"ops":[...]}`) with `util.atomic_write` (temp file, fsync, `os.replace`, directory fsync).
+   The journal records paths and sizes only, no file hashes.
+4. Replay the ops in this order, each idempotent because it checks whether its source still exists: `aside` (repair only: damaged file
+   -> `<name>.yours`), `retire` (to `_Removed/`), `move`, `place` (staging file -> final path, `old` = size of what it replaces), `meta`
+   (metadata files, `state.json` last).
+5. Remove the journal and `staging/`.
+
+Op shapes: `["aside"|"retire", rel, size]`, `["move", src, dst, old|null]`, `["place", "<n>", rel, old|null]`,
+`["meta", "meta-<n>", final]`, where `final` is one of the five names in `commit.META_TARGETS`. Paths are re-validated and the
+structure is checked before replay.
+
+What a power cut leaves: before the journal exists, `recover` discards `staging/` and the library is untouched (the staged data may
+or may not have reached the disk; it does not matter). Once the journal exists, the staged data was already made durable first, so
+`recover` finishes the moves. This holds only if the drive and the operating system honour the flush: a drive that reports data as
+written when it is still in its cache can lose staged data that the journal then names. The journal does not record hashes, so
+replay cannot detect that; `check --full` is what finds it afterwards.
 
 `recover(lib)` (called first by every entry point, including `make_request` and the launcher's `online.py`): removes a stray `journal.json.tmp`; if
 `journal.json` exists it finishes the replay (returns True); else it discards a leftover `staging/` (returns False). An unreadable or invalid
@@ -213,8 +234,31 @@ journal raises "An earlier update was interrupted and its record is damaged. Use
 is not the expected managed file is renamed to `<name>.yours` (`.yours2`, ... if taken), never overwritten or deleted. `check.repair_library` uses the
 same journal. State and records are only ever replaced atomically, so a reader sees the old or the new file.
 
-Testing it: production code calls `faults.tick(label)` at `stage`, `journal-tmp`, `journal-written`, `op` and `cleanup`;
+Testing it: production code calls `faults.tick(label)` at `stage`, `synced` (after the durability step), `journal-tmp`, `journal-written`, `op` and `cleanup`;
 `faults.set_hook(fn)` lets a test raise at exactly one of those points (power loss) and then call `recover`. `tests/test_interrupt.py` does this.
+
+## Import: space check, damaged files, the verified-file record
+
+`importer.import_pack` does the cheap checks first. Planning and the free-space check use sizes only (`need_bytes_for(link)` plus the
+reserve against `shutil.disk_usage`), so a pack that cannot fit raises `InsufficientSpace` before any file is read or copied.
+
+**Damaged files.** `commit.execute` hashes each file against `plan.stage_hash` while staging. A mismatch raises `commit.BadStagedFile`
+(`.rel`, `.h`, `.from_pack`) before the journal exists, so nothing live has changed. If the bytes came from the pack's store and the
+store has not already marked that hash as missing (`store.memo`), `import_pack` calls `store.mark_damaged(h)`, plans again without that file
+(it is reported in `ImportResult.damaged` and counts as missing) and stages again. If the damaged bytes were a file already on the drive
+(`from_pack` false), the error is raised with a pointer to "Check my drive".
+
+**The verified-file record, `<pack>/.verified.json`.** `{"format":1, "manifest": sha256 of the manifest bytes in force, "files":
+{sha256: [size, mtime_ns, st_ino, st_dev]}}`. Only the online downloader writes it (`Fetcher._note_verified` when a file has passed its
+whole-file hash, `_save_verified` through `importer.write_verified`, atomic). It is cleared when `download_needed` starts and when new
+metadata is staged, and written again when the call ends, so it lists only files verified in the current run; with no files it is
+removed. The importer reads it (`_load_verified`, `_trusted`) only for `consume=True` imports that hard-link: USB and friend packs and
+copied files are always hashed. An entry is used only when the record's manifest hash equals the manifest being imported, the file comes
+from `<pack>/store/<hash>` for exactly the hash the plan expects (never a library file or local duplicate), the recorded size equals the
+plan's, and `commit.same_file_stat` finds on the staged link that size, mtime_ns, inode and device still match (`lstat`, a regular file,
+any doubt means read it). Then the file is not read a second time. A missing or damaged record is the same as no record. The record
+saves a second read of data the program hashed minutes earlier; it proves nothing about the bytes afterwards (a flipped bit on the disk
+after the download, a forged record by someone who can write to the pack folder), which is why `check --full` stays the safety net.
 
 ## Test layout
 
@@ -250,6 +294,27 @@ records the files as installed after checking names and sizes (`--verify` hashes
 files already on the drive. Code: `libsync/adopt.py`, tests `tests/test_adopt.py`; procedure in `docs/operator-runbook.md`
 (section 5).
 
+## Publisher side: one-pass build and fill, removal, indexes
+
+- `build` (`libsync/build.py`, `stored()`) and `fill` (`fill_pack`) read each source file once through `libsync/fastcopy.copy_hashing`:
+  the file is hashed (and, over the block size, its block list taken) while it is written to `store/.<pid>-<n>.tmp` (build) or
+  `store/<hash>.tmp` (fill), then renamed to `store/<hash>`. A hash already in `store/` keeps the stored file. `fill` does not hash
+  (`hash_it=False`): the donor's files are copied as they are, then imported by the friend's drive, which hashes them against the manifest.
+  `--known-hashes` skips hashing for the paths it lists.
+- Durability rule (`fastcopy` docstring): the data must be on disk before the manifest that names it. Files over `FSYNC_ABOVE` (1 MiB)
+  are fsynced one by one; for the small ones a single `fastcopy.sync_all()` (`os.sync()`) runs before the manifest is written, where
+  `os.sync` exists. Without it (Windows) every file is fsynced, as before.
+- `library.remove_batch(lib, rels, collections, progress)` (also behind `remove_files`, `remove_collections`, `remove_collection`)
+  reads the records once, runs every check (unmanaged file, unknown collection, atomic set) before deleting anything, deletes, and
+  writes `state.json` once. It reports `progress("remove", done, total)` every 50 files.
+- `build.link_sidecars` builds a per-folder index of main files (first main file by stem) once, so linking is not a scan per sidecar;
+  `pairs.suggest` buckets its candidate names by length (`_NameIndex`) and builds one matcher per new name, skipping pairs whose
+  `difflib` upper bound is under the threshold (the `_NameIndex` docstring says this cannot change a result).
+- Measured, SSD, warm cache, synthetic 10,000-file library, before and after these changes: import 122.8 s to 1.1 s; build with store 63.5 s to 0.7 s; fill 97.8 s
+  to 1.75 s; removing 100 collections 17-21 s to under 0.5 s. These runs were fsync-heavy and on an SSD; the behaviour of the import and
+  build changes on a USB drive and over real Tor was not measured. Estimated, not measured: a 300 GB read pass on a USB drive takes
+  50 minutes to 2.8 hours, and a per-file flush costs 20 to 100 ms on a USB drive.
+
 ## Check my drive: quick, sample, full, resume
 
 `libsync check --lib L --trust T [--quick | --sample [PERCENT] | --full | --resume]`; `repair` takes the same flags for the check it
@@ -258,7 +323,9 @@ re-runs. Hashing a whole drive takes hours (about 38 MB/s on a USB 2 drive), so 
 random share (default 5 percent, by files, chosen with `random.SystemRandom`) hashed. **full** hashes every file. **resume** is
 full, but skips a file an earlier `--resume` run verified when its size, modified time and expected hash all match; the record is
 `.library/check-state.json` (`{"format":1,"files":{path:[size,mtime_ns,sha256]}}`, never in `state.json`), written only by `--resume`
-runs, per verified file, and kept when the run is cancelled; a damaged or missing file loses its entry. Quick and sample cannot prove the
+runs, as a checkpoint (`check.CHECKPOINT_SECONDS` = 60 s or `CHECKPOINT_FILES` = 2000 newly hashed files, whichever comes first, each
+an atomic save) and again when the run ends or is cancelled, so a power cut loses at most that much work; a damaged or missing file loses
+its entry. Quick and sample cannot prove the
 bytes of files they did not hash (a flipped byte outside the sample is not seen); the output and `--help` say so. The report
 carries `mode`, `hashed_files`, `hashed_bytes`, `hashed` and `skipped_verified`. `verify_library(lib, anchors, progress=None, mode="full",
 sample=0.05, resume=False, rng=None)` keeps `full` as its default. The launcher's "Check my drive" shows a picker with
@@ -453,7 +520,7 @@ either mode. Slow mode spreads load and makes a smaller burst of traffic; it tak
 downloaded, and it is not a privacy feature. Both modes keep one HTTP/1.1 connection open across requests and files (a request carries no `Connection`
 header), so ten thousand small files cost a handful of Tor streams, not ten thousand. The client replaces a connection the
 server dropped, silently and once per request, and does not reuse one idle for more than 90 s (nginx's `keepalive_timeout`
-is 120 s). The connection is closed after the metadata and when a run ends. Chunks are verified like any other download (block
+is 120 s). The connection is closed after the metadata (the user may take minutes over the preview), after the small-file fetch and when a run ends. Chunks are verified like any other download (block
 tags, `.part` file, 416 and wrong `Content-Range` handling are unchanged).
 
 Parallel streams (fast mode only): `Fetcher(streams=N)`, `N` 1 to 4 (`MAX_STREAMS`; larger numbers are clamped, a non-integer is a
@@ -470,10 +537,14 @@ has already left follows it instead of moving on), the primary cooldown counters
 bytes that never go back, throttled as before) and the results. `MAX_FAILED_STREAK` counts failed files in a row across the
 pool. The first fatal error (Cancel, a full disk, that streak) stops the other workers (their connections are closed so a
 worker stuck in a read wakes up) and the same exception is re-raised from `download_needed`; the `.part` files stay for the
-next run. `failed` and `unavailable` are in the order of the file list, and `.verified.json` is written once, from every
-worker's verified files, when the call ends. More streams help when one Tor circuit is the
+next run. `failed` and `unavailable` are in the order of the file list, and `.verified.json` is cleared when the call starts and written once, from every
+worker's verified files, when it ends. More streams help when one Tor circuit is the
 limit; on a fast link one stream already fills it, and every extra stream is more load on the onion service.
 The launcher's preview offers 1, 2 or 4 streams beside Normal/Slow (Normal only; per update, never saved).
+Measured, local test setup only (a local Tor onion service and a stand-in HTTP server on one machine, 49 MB of random files, 155 files,
+two runs per setting, run-to-run variance 30 to 40 percent): about 100 KB/s with 1 stream, about 160 KB/s with 2 and about 167 KB/s with 4.
+That is about 1.5 times faster with 2 or more streams in this test; 4 was not clearly better than 2. Nothing was tested against the
+real server or real Tor.
 
 Settings, in the drive's `online.json` (operator only; users choose Normal or Slow per update in the preview):
 
@@ -486,7 +557,7 @@ sends one NEWNYM through the Tor controller (at most one per ten seconds) and re
 
 Retries and failed files (`Fetcher`): the retry count is of failures IN A ROW that moved no byte; any request that
 transferred something resets it, so a file that drops every few chunks over days still completes, and only a stuck file or
-server gives up (`retries`, 3 in core, 6 in the launcher). The wait doubles from `backoff` (2 s) to a cap of 45 s, and is
+server gives up (`retries`, 3 in core, 6 in the launcher: `TOR_RETRIES`). The wait doubles from `backoff` (2 s) to a cap of 45 s, and is
 slept in one-second slices above 5 s so Cancel stays quick; after `SWITCH_RETRIES` such failures with another endpoint
 left the fetcher moves on. A file that still fails (retries out, or a copy that keeps coming damaged) goes into
 `Fetcher.failed` (hash prefixes) and the run continues; `MAX_FAILED_STREAK` (3) failed files in a row stop it. `run()` then
@@ -494,7 +565,15 @@ installs what arrived (`FetchResult.status == "partial"`, `.failed`) and raises 
 installed; the launcher adapter raises `FilesFailed` (a `NetworkError`) after the loop, so the usual salvage applies. The
 partial downloads stay, and the next run resumes them. After `primary_retry_after` (25) files from a backup endpoint the
 fetcher tries the first endpoint again (the wait doubles, to 8x, while it stays down); clearnet is never used without its
-confirmation. The download progress callback fires at most four times a second and once at the end of each file. On a
+confirmation. The download progress callback fires at most four times a second and once at the end of each file. Resuming: a download
+stopped at 37 of 49 MB in the same local test fetched only the remaining 13 MB when run again, and `check --full` then reported all
+155 files fine (measured, one run).
+The launcher's time estimate for Slow mode is the mode's pauses (`average_rate`) plus the transfer itself at
+`Fetcher.transfer_rate()`: `FLOOR_RATE` (100 KB/s), or the speed measured while the file list arrived when that was lower (a
+transfer under `RATE_SAMPLE_MIN`, 256 KiB, is ignored). The bytes counted are those still to fetch: `Fetcher.partial_bytes` credits
+valid `.part` files (whole good blocks only when block tags exist) so a resumed download is not counted again. It is a rough
+estimate, not a promise; the preview adds a warning above `SLOW_WARN_SECONDS` (24 hours). With the default slow preset the pauses alone
+come to about 12 GB an hour. On a
 filesystem without hard links (exFAT, FAT32; `Fetcher.can_link()`), the import copies every downloaded file, so the
 space check counts the download twice (`Fetcher.extra_copy_bytes`, `CoreFetcher.space_note`).
 
@@ -513,6 +592,11 @@ one small JSON file per run that the operator deletes after reading it. Per run 
 (counted from Tor's CIRC events), bytes, total seconds and, if given, the Pi's CPU percentage. Compare: fast against
 slow, and keep-alive against a reconnect per chunk (`--connection reconnect`), on the same file. No result is claimed
 anywhere in this repository.
+
+`tools/flushbench.py` (Windows NTFS; also runs on Linux) times the staging flush strategies: none, per file (what Windows does
+today), worker threads, big files only, and one volume flush (needs an administrator prompt). It creates and deletes one folder named
+`_flushbench_<pid>` inside the target folder and touches nothing else. It is built to `flushbench.exe` by
+`.github/workflows/build-flushbench.yml` (branch `flushbench-ci`); it has not produced results yet.
 
 ## Running the tests under Python 3.8
 
