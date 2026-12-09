@@ -1,18 +1,20 @@
 """Publisher side: turn a spec + source tree into a signed pack (== the server_root layout)."""
 import fnmatch
 import hashlib
+import itertools
 import json
 import os
 
-from . import FORMAT, blocks, keys, paths, supersedes as supersedes_mod
+from . import FORMAT, blocks, fastcopy, keys, paths, supersedes as supersedes_mod
 from .errors import InvalidSpec, KeyMismatch
 from .manifest import check_collection, parse_manifest, valid_links, valid_notes, valid_supersedes
-from .util import atomic_write, canonical, copy_file, read_bytes, sha256_file
+from .util import atomic_write, canonical, read_bytes, sha256_file
 
 PRIORITY_FILE = "_priority.json"
 DEFAULT_PRIO = 100
 COLLECTION_KEYS = ("title", "type", "lang", "dest", "atomic", "version", "default")   # what reaches the manifest
 SIDECAR_RULES = ("calibre-folder", "same-stem")
+_HAS_SYNC = fastcopy.HAS_SYNC        # one os.sync() before the manifest instead of an fsync per small stored file
 
 
 def _spec_collections(spec):
@@ -119,6 +121,11 @@ def link_sidecars(entries, exts, rules):
             by_dir.setdefault(d, []).append((e["path"], stem))
     for lst in by_dir.values():
         lst.sort()
+    first_by_stem = {}                      # folder -> {stem: the first main file (by path) with that stem}
+    for d, lst in by_dir.items():
+        idx = first_by_stem[d] = {}
+        for p, s in lst:
+            idx.setdefault(s, p)
     has_opf = set(d for e, d, _stem in sidecars if e["path"].rpartition("/")[2].lower() == "metadata.opf")
     linked = 0
     for e, d, stem in sidecars:
@@ -128,8 +135,7 @@ def link_sidecars(entries, exts, rules):
             if rule == "calibre-folder" and d in has_opf and mains:
                 target = mains[0][0]
             elif rule == "same-stem":
-                same = [p for p, s in mains if s == stem]
-                target = same[0] if same else None
+                target = first_by_stem.get(d, {}).get(stem)
             if target:
                 break
         if target:
@@ -218,15 +224,41 @@ def build_pack(spec, source_dir, signing_key_path, delegation_path, out_dir, blo
             totals[1] += n[1]
     paths.validate_paths([e["path"] for e, _full in pending])     # before the slow part: fail fast
 
+    store_dir = os.path.join(out_dir, "store")
+    tmp_ids = itertools.count()
+    if store and pending:
+        os.makedirs(store_dir, exist_ok=True)
+
+    def stored(entry, full, known, bs):
+        """Read the file once: hash it (and take its block list) while writing it to a temp name in store/, then
+        rename to store/<hash>. A hash that is already stored keeps the stored file."""
+        tmp = os.path.join(store_dir, ".%d-%d.tmp" % (os.getpid(), next(tmp_ids)))
+        try:
+            h, lst = fastcopy.copy_hashing(full, tmp, sync_each=not _HAS_SYNC, hash_it=known is None, bs=bs)
+            h = known if known is not None else h
+            dst = os.path.join(store_dir, h)
+            if os.path.exists(dst):
+                os.unlink(tmp)
+            else:
+                os.replace(tmp, dst)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
+        return h, lst
+
     def hash_one(item):
         entry, full = item
         if progress:
             progress(entry["path"], entry["size"])
-        if known_hashes and entry["path"] in known_hashes:
-            return known_hashes[entry["path"]], None
-        if block_size and entry["size"] > block_size:
-            h, lst = blocks.hash_and_tags(full, block_size)
-            return h, lst
+        known = known_hashes[entry["path"]] if known_hashes and entry["path"] in known_hashes else None
+        bs = block_size if known is None and block_size and entry["size"] > block_size else None
+        if store:
+            return stored(entry, full, known, bs)
+        if known is not None:
+            return known, None
+        if bs:
+            return blocks.hash_and_tags(full, bs)
         return sha256_file(full), None
 
     if workers > 1:
@@ -261,12 +293,8 @@ def build_pack(spec, source_dir, signing_key_path, delegation_path, out_dir, blo
     sig = sk.sign(manifest).signature
 
     if store:
-        for h, src in sorted(sources.items()):
-            dst = os.path.join(out_dir, "store", h)
-            if not os.path.exists(dst):
-                copy_file(src, dst, atomic=True)
-    else:
-        os.makedirs(os.path.join(out_dir, "store"), exist_ok=True)
+        fastcopy.sync_all(_HAS_SYNC)               # the stored data is on disk before the manifest is written
+    os.makedirs(store_dir, exist_ok=True)
     for h, lst in sorted(lists.items()):
         atomic_write(os.path.join(out_dir, "blocks", h), lst)
     atomic_write(os.path.join(out_dir, "delegation.json"), deleg_bytes)

@@ -50,6 +50,8 @@ class PartialInLauncher(Base):
 
     def test_a_drop_before_anything_arrives_is_still_the_offline_error(self):
         L, _url = self.cut(H.ROME, 1)
+        for e in self.env.manifest(self.pack)["files"]:                  # every file drops: nothing to salvage
+            self.onion.cut["/store/" + e["h"]] = 1
         r = L.online_apply(L.online_preview().value)
         self.assertEqual(r.error.key, "offline")
 

@@ -145,9 +145,13 @@ def wanted_files(man, sel):
     for side, main in manifest.valid_links(files).items():        # a sidecar follows its main file
         if main in out:
             out.add(side)
-    for cid, c in man["collections"].items():                       # atomic: all or nothing
-        if c["atomic"]:
-            mine = [e["path"] for e in files if e["col"] == cid]
+    atomic = [cid for cid, c in man["collections"].items() if c["atomic"]]
+    if atomic:                                                      # atomic: all or nothing
+        by_col = {}
+        for e in files:
+            by_col.setdefault(e["col"], []).append(e["path"])
+        for cid in atomic:
+            mine = by_col.get(cid, [])
             if any(p in out for p in mine):
                 out.update(mine)
     return out

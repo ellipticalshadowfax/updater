@@ -443,14 +443,37 @@ remains the authority. Packs for USB and friends carry no lists.
 
 ## Download modes (fast and slow)
 
-`fast` (the default, and what a missing setting means) is one request per file, as always. `slow` fetches a file larger
+`fast` (the default, and what a missing setting means) is one request per file. `slow` fetches a file larger
 than one block in bounded `Range` requests of whole blocks (`bs` from the manifest, or 2 MiB when the entry has no block
-fields; then only the final whole-file hash checks it) with a random pause between the pieces: 1 to 4 blocks and 2 to 30
-seconds in the one built-in preset, from `random.SystemRandom`. A file no larger than one block is a single request in
+fields; then only the final whole-file hash checks it) with a random pause between the pieces: 16 blocks (32 MiB at the 2 MiB
+block size) and 5 to 15 seconds in the one built-in preset, from `random.SystemRandom`. That averages 3.2 MiB/s, about
+12 GB an hour (300 GB in about 25 hours, pauses only; transfer time comes on top). The earlier preset, 1 to 4 blocks and 2
+to 30 s, is 0.33 MB/s and ten days for 300 GB; an operator who wants it sets those numbers as `custom`. A file no larger than one block is a single request in
 either mode. Slow mode spreads load and makes a smaller burst of traffic; it takes longer and does not change how much is
-downloaded, and it is not a privacy feature. It keeps one HTTP/1.1 connection open across the pieces and reconnects only if the
-server dropped it; the pause is far below nginx's `keepalive_timeout`. Chunks are verified like any other download (block
+downloaded, and it is not a privacy feature. Both modes keep one HTTP/1.1 connection open across requests and files (a request carries no `Connection`
+header), so ten thousand small files cost a handful of Tor streams, not ten thousand. The client replaces a connection the
+server dropped, silently and once per request, and does not reuse one idle for more than 90 s (nginx's `keepalive_timeout`
+is 120 s). The connection is closed after the metadata and when a run ends. Chunks are verified like any other download (block
 tags, `.part` file, 416 and wrong `Content-Range` handling are unchanged).
+
+Parallel streams (fast mode only): `Fetcher(streams=N)`, `N` 1 to 4 (`MAX_STREAMS`; larger numbers are clamped, a non-integer is a
+`ValueError`), default 1. Slow mode, the metadata fetches and the notice fetch always use one stream: slow mode exists to look
+like a quiet visitor, and a parallel download is the opposite. With `N > 1`, `download_needed` starts `min(N, files)` worker
+threads that take files, one at a time and in the manifest's order (small and important first), from ONE shared queue, so no
+file is given out twice and no two workers touch one `.part` file (a hash listed twice is fetched once). Each worker is a copy
+of the fetcher with its own HTTP connection, its own retry counters and, when `stream_connect(auth)` is given, its own random
+SOCKS username and password (new per run, never sent to the server; Tor keeps connections with different credentials on
+different circuits, `IsolateSOCKSAuth` being on by default). Everything per file is the single-stream code: hash and block
+checks before a file is recorded, `.part` resume by whole blocks, retries and backoff, the failed list. What the workers share
+goes through one lock: the endpoint in use (a switch by one worker applies to all; a worker that fails on the endpoint the pool
+has already left follows it instead of moving on), the primary cooldown counters, the aggregate progress (the callback sees
+bytes that never go back, throttled as before) and the results. `MAX_FAILED_STREAK` counts failed files in a row across the
+pool. The first fatal error (Cancel, a full disk, that streak) stops the other workers (their connections are closed so a
+worker stuck in a read wakes up) and the same exception is re-raised from `download_needed`; the `.part` files stay for the
+next run. `failed` and `unavailable` are in the order of the file list, and `.verified.json` is written once, from every
+worker's verified files, when the call ends. More streams help when one Tor circuit is the
+limit; on a fast link one stream already fills it, and every extra stream is more load on the onion service.
+The launcher's preview offers 1, 2 or 4 streams beside Normal/Slow (Normal only; per update, never saved).
 
 Settings, in the drive's `online.json` (operator only; users choose Normal or Slow per update in the preview):
 
@@ -460,6 +483,20 @@ Settings, in the drive's `online.json` (operator only; users choose Normal or Sl
 A `circuit` key, any per-chunk key or an unknown key is refused with a plain error screen. There is no per-chunk new-circuit
 mode. Circuit handling is "never send NEWNYM", plus one recovery rule: after three timeouts in a row in slow mode the fetcher
 sends one NEWNYM through the Tor controller (at most one per ten seconds) and retries.
+
+Retries and failed files (`Fetcher`): the retry count is of failures IN A ROW that moved no byte; any request that
+transferred something resets it, so a file that drops every few chunks over days still completes, and only a stuck file or
+server gives up (`retries`, 3 in core, 6 in the launcher). The wait doubles from `backoff` (2 s) to a cap of 45 s, and is
+slept in one-second slices above 5 s so Cancel stays quick; after `SWITCH_RETRIES` such failures with another endpoint
+left the fetcher moves on. A file that still fails (retries out, or a copy that keeps coming damaged) goes into
+`Fetcher.failed` (hash prefixes) and the run continues; `MAX_FAILED_STREAK` (3) failed files in a row stop it. `run()` then
+installs what arrived (`FetchResult.status == "partial"`, `.failed`) and raises the file's error only when nothing could be
+installed; the launcher adapter raises `FilesFailed` (a `NetworkError`) after the loop, so the usual salvage applies. The
+partial downloads stay, and the next run resumes them. After `primary_retry_after` (25) files from a backup endpoint the
+fetcher tries the first endpoint again (the wait doubles, to 8x, while it stays down); clearnet is never used without its
+confirmation. The download progress callback fires at most four times a second and once at the end of each file. On a
+filesystem without hard links (exFAT, FAT32; `Fetcher.can_link()`), the import copies every downloaded file, so the
+space check counts the download twice (`Fetcher.extra_copy_bytes`, `CoreFetcher.space_note`).
 
 How Tor relates (reasoning, not a measurement): a circuit is the multi-hop path, a stream is one connection inside it, and
 several streams share a circuit. A new connection per chunk would cost a new stream (a SOCKS handshake and a round trip), not

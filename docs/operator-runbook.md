@@ -134,8 +134,8 @@ and `sudo journalctl -b | grep -ci tor`. If tor lines still appear, switch to an
    curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/blocks/                                                # 404
    ```
    Download modes : `keepalive_timeout 120s;` in `server/nginx/nginx.conf` must stay above the longest pause of slow
-   mode (the client allows at most 100 s, the built-in preset pauses 2 to 30 s), because slow mode keeps one connection open
-   between chunks. If you want to limit load on the Pi, the simple tool is nginx itself and needs no client change: add
+   mode (the client allows at most 100 s and reuses a connection only if it was idle less than 90 s; the built-in preset pauses
+   5 to 15 s), because the client keeps one connection open between requests (fast mode too). If you want to limit load on the Pi, the simple tool is nginx itself and needs no client change: add
    `limit_rate 400k;` (bytes per second per connection) in the `location ~ "^/store/..."` block, `sudo nginx -t`, reload. That
    spreads load; it does not make downloads private. It is untested on a real Pi.
 3. Firewall: edit the `define` lines at the top of `server/firewall/nftables.conf` (`MGMT_NET`, `INFRA_NTP`, `INFRA_DNS`, `SSH_PORT`),

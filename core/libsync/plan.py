@@ -11,6 +11,7 @@ from .state import live_entries
 class Plan(object):
     def __init__(self):
         self.stage = []            # (dst_rel, src_abs, size, dst_old_size|None, src_rel|None)
+        self.stage_hash = {}       # dst_rel -> expected sha-256 of the staged bytes (commit.execute checks it while copying)
         self.moves = []            # (src_rel, dst_rel, dst_old_size|None)
         self.retire = []           # (rel, size)
         self.missing = []          # target paths nobody can supply right now
@@ -105,14 +106,18 @@ def make_plan(lib, man, st, find, removed, keep_old=False, wanted=None, accept_u
                     and e["h"] not in removed and e["path"] not in accept_updates):
                 frozen.add(e["col"])
 
+    by_col = {}                                             # files grouped by collection, once
+    for e in files:
+        by_col.setdefault(e["col"], []).append(e)
     deferred = set()
     for cid, c in man["collections"].items():
         if cid in frozen:
             continue
         if c["atomic"]:
-            if wanted is not None and not any(e["path"] in wanted for e in files if e["col"] == cid):
+            members = by_col.get(cid, ())
+            if wanted is not None and not any(e["path"] in wanted for e in members):
                 continue
-            need = [e for e in files if e["col"] == cid and e["h"] not in removed and not in_place(e)]
+            need = [e for e in members if e["h"] not in removed and not in_place(e)]
             if any(not obtainable(e) for e in need):
                 deferred.add(cid)
                 plan.fetch += [rank(e) for e in need if not obtainable(e)]   # fetched whole or not at all
@@ -172,6 +177,7 @@ def make_plan(lib, man, st, find, removed, keep_old=False, wanted=None, accept_u
                 plan.updated.append((p, live[p][1], e["size"]))
             continue
         plan.stage.append((p, src, e["size"], live[p][1] if p in live else None, src_rel))
+        plan.stage_hash[p] = e["h"]
         plan.new_have[p] = ent
         if is_update:
             plan.updated.append((p, live[p][1], e["size"]))
@@ -192,11 +198,25 @@ def make_plan(lib, man, st, find, removed, keep_old=False, wanted=None, accept_u
 
     # Files the manifest no longer lists are kept unless the user ticked them for deletion; one that sits
     # where a new file or folder must go is the only exception (it still goes to _Removed/, nothing is lost).
-    touched = [t.lower() for t in plan.touched_targets()]
+    tset, tdirs = set(), set()                              # touched paths (lowercase) and all their parent folders
+    for t in plan.touched_targets():
+        t = t.lower()
+        tset.add(t)
+        i = t.rfind("/")
+        while i > 0 and t[:i] not in tdirs:
+            tdirs.add(t[:i])
+            i = t.rfind("/", 0, i)
 
     def in_the_way(q):
         q = q.lower()
-        return any(t == q or t.startswith(q + "/") or q.startswith(t + "/") for t in touched)
+        if q in tset or q in tdirs:                         # the same path, or a folder a new file must go into
+            return True
+        i = q.rfind("/")
+        while i > 0:                                        # a touched path is a folder along q's way
+            if q[:i] in tset:
+                return True
+            i = q.rfind("/", 0, i)
+        return False
 
     for q in sorted(live):
         if q in retired:

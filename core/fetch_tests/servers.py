@@ -19,6 +19,7 @@ class FakeOnion(object):
 
         class H(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+            disable_nagle_algorithm = True         # headers and body are two writes: without this a kept connection waits 40 ms each
 
             def log_message(self, *a):
                 pass
@@ -90,6 +91,7 @@ class FakeSocks(object):
 
     def __init__(self, test, target_port, reply_code=0):
         self.target_port, self.reply_code, self.connects = target_port, reply_code, []
+        self.auths = []                                  # (user, password) per connection, None for no-auth ones
         self.srv = socket.socket()
         self.srv.bind(("127.0.0.1", 0))
         self.srv.listen(16)
@@ -123,8 +125,17 @@ class FakeSocks(object):
         up = None
         try:
             ver, n = self.rd(c, 2)
-            self.rd(c, n)
-            c.sendall(b"\x05\x00")
+            methods = self.rd(c, n)
+            if 2 in methods:                             # RFC 1929 username/password
+                c.sendall(b"\x05\x02")
+                self.rd(c, 1)
+                user = self.rd(c, self.rd(c, 1)[0]).decode()
+                pw = self.rd(c, self.rd(c, 1)[0]).decode()
+                c.sendall(b"\x01\x00")
+                self.auths.append((user, pw))
+            else:
+                c.sendall(b"\x05\x00")
+                self.auths.append(None)
             ver, cmd, _, atyp = self.rd(c, 4)
             assert atyp == 3, "client must send a domain name"
             host = self.rd(c, self.rd(c, 1)[0]).decode()
@@ -134,6 +145,8 @@ class FakeSocks(object):
                 c.sendall(bytes([5, self.reply_code, 0, 1]) + b"\0" * 6)
                 return
             up = socket.create_connection(("127.0.0.1", self.target_port))
+            for sock in (c, up):
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             c.sendall(b"\x05\x00\x00\x01" + b"\0" * 6)
 
             def pump(a, b):

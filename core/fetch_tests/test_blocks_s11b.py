@@ -116,8 +116,8 @@ class Blocks(Base, unittest.TestCase):
 
     def test_server_that_keeps_a_bad_block_is_given_up_after_three_tries_keeping_the_good_prefix(self):
         self.onion.overrides[self.url] = flip(self.data, 2 * BS + 10)
-        with self.assertRaises(HashMismatch):
-            self.fetcher().run()
+        res = self.fetcher().run()                                         # the other files arrive; this one is reported
+        self.assertEqual((res.status, res.failed), ("partial", [self.h[:8]]))
         self.assertEqual(self.ranges(), [None, "bytes=%d-" % (2 * BS), "bytes=%d-" % (2 * BS)])
         self.assertEqual(os.path.getsize(self.part), 2 * BS)               # good prefix kept for the next run
         self.assertEqual(read(self.part), self.data[:2 * BS])
@@ -239,8 +239,8 @@ class Blocks(Base, unittest.TestCase):
     def test_fallback_with_a_bad_file_still_ends_in_the_old_hash_mismatch(self):
         self.onion.missing.add(self.blk)
         self.onion.overrides[self.url] = flip(self.data, 5)
-        with self.assertRaises(HashMismatch):
-            self.fetcher().run()
+        res = self.fetcher().run()
+        self.assertEqual((res.status, res.failed), ("partial", [self.h[:8]]))
         self.assertEqual(len(self.ranges()), 3)                            # 1 try + refetches=2, as before
 
     def test_a_list_for_a_file_without_fields_is_never_requested(self):
@@ -254,8 +254,8 @@ class Blocks(Base, unittest.TestCase):
         self.onion.overrides[self.url] = bad
         self.onion.overrides[self.blk] = lst
         self.env.rewrite_manifest(self.pack, lambda m: [f.update({"bh": sha(lst)}) for f in m["files"] if "bh" in f])
-        with self.assertRaises(HashMismatch):
-            self.fetcher().run()
+        res = self.fetcher().run()
+        self.assertEqual((res.status, res.failed), ("partial", [self.h[:8]]))
         self.assertEqual(len(self.ranges()), 3)                            # all blocks passed; the end check failed
         self.assertFalse(os.path.exists(self.part))
 

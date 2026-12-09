@@ -9,6 +9,7 @@ from unittest import mock
 from nacl.signing import SigningKey
 
 from launcher.tests.support import H, make_launcher
+from launcher.tests.test_tk_smoke import pump
 from launcher import online, strings
 from launcher.model import Launcher
 from libsync import notices as N, state
@@ -427,7 +428,7 @@ class Window(Base):
         self.assertTrue(L.run_import(pack).ok)
         root = tk.Tk()
         try:
-            root.withdraw()
+            root.update()                                                # not withdrawn: the status window waits to be mapped
             app = App(L, root)
             seen = []
 
@@ -436,10 +437,12 @@ class Window(Base):
                 return fake.answer
             fake.answer = "later"
             with mock.patch.object(app, "message", fake):
-                app.show_notice(L.pending_notice())
+                app.show_pending_notice()                                # read on a worker thread, shown on the Tk thread
+                self.assertTrue(pump(root, lambda: len(seen) == 1))
                 self.assertEqual(N.seen_ids(L.config.library), [])
                 fake.answer = "got"
-                app.show_notice(L.pending_notice())
+                app.show_pending_notice()
+                self.assertTrue(pump(root, lambda: len(seen) == 2))
                 self.assertEqual(N.seen_ids(L.config.library), ["n1"])
                 app.show_notice(None)                                    # nothing to show: no window
             self.assertEqual(len(seen), 2)

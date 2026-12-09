@@ -21,8 +21,9 @@ def tag(data):
     return hashlib.sha256(data).digest()[:TAG_SIZE]
 
 
-def hash_and_tags(path, bs):
-    """(whole-file sha256 hex, block list bytes) in one pass over the file."""
+def hash_and_tags(path, bs, sink=None):
+    """(whole-file sha256 hex, block list bytes) in one pass over the file. sink (optional, anything with
+    write(bytes)) receives every block as it is read, so a caller can copy the file in that same pass."""
     whole, out = hashlib.sha256(), []
     with open(path, "rb") as f:
         while True:
@@ -31,6 +32,8 @@ def hash_and_tags(path, bs):
                 break
             whole.update(data)
             out.append(tag(data))
+            if sink is not None:
+                sink.write(data)
     return whole.hexdigest(), b"".join(out)
 
 

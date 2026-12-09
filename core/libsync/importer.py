@@ -1,13 +1,16 @@
 """Verifying importer: one code path for online downloads, USB packs and friend packs."""
+import hashlib
+import json
 import os
 import shutil
 import stat
 
 from . import changes as changesmod, commit, library, manifest, notices, paths, plan as planmod, report, selection as selmod, state
 from .errors import InsufficientSpace, LibsyncError
-from .util import sha256_file
+from .util import HEX64, atomic_write, read_bytes, sha256_file
 
 DEFAULT_RESERVE = 16 << 20       # keep a little headroom for NTFS overhead
+VERIFIED = ".verified.json"      # <pack>/.verified.json: what the downloader hash-verified (see write_verified)
 
 
 class Store(object):
@@ -22,6 +25,12 @@ class Store(object):
                 self.total = sum(e.stat().st_size for e in os.scandir(self.dir) if e.is_file(follow_symlinks=False))
             except OSError:
                 pass
+
+    def mark_damaged(self, h):
+        """A file found damaged while it was staged: ignore it from now on (the next plan treats it as missing)."""
+        if self.memo.get(h) is not None:
+            self.damaged.append(h[:8])
+        self.memo[h] = None
 
     def find(self, h, size):
         if h in self.memo:
@@ -80,6 +89,52 @@ class Preview(object):
         return self.need_bytes + self.missing_bytes + self.reserve <= self.free_bytes
 
 
+def write_verified(pack, man_bytes, files):
+    """Record, next to a downloaded pack, the files the downloader fully hash-verified in this run:
+    files = {sha256: (size, mtime_ns, st_ino, st_dev)}, bound to the manifest bytes in force (man_bytes). Written
+    atomically. No files: any old record is removed. Only a consume=True import reads it (see _trusted)."""
+    path = os.path.join(pack, VERIFIED)
+    if not files:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return
+    rec = {"format": 1, "manifest": hashlib.sha256(man_bytes).hexdigest(),
+           "files": dict((h, list(t)) for h, t in files.items())}
+    atomic_write(path, json.dumps(rec, sort_keys=True).encode("utf-8"))
+
+
+def _load_verified(pack, man_bytes):
+    """{sha256: (size, mtime_ns, ino, dev)} from the pack's record, or {} when it is missing, damaged, or was
+    written for another manifest."""
+    try:
+        rec = json.loads(read_bytes(os.path.join(pack, VERIFIED), 8 << 20).decode("utf-8"))
+        if rec["format"] != 1 or rec["manifest"] != hashlib.sha256(man_bytes).hexdigest():
+            return {}
+        out = {}
+        for h, t in rec["files"].items():
+            if HEX64.match(h) and isinstance(t, list) and len(t) == 4 and all(type(n) is int and n >= 0 for n in t):
+                out[h] = tuple(t)
+        return out
+    except (LibsyncError, ValueError, KeyError, TypeError, AttributeError, UnicodeDecodeError):
+        return {}
+
+
+def _trusted(pack, man_bytes, plan):
+    """{path: record} for the stage entries that come from <pack>/store/<hash> with a record for exactly the hash
+    the plan expects. Never a library file or local duplicate (srel set), never a path outside the pack's store."""
+    rec = _load_verified(pack, man_bytes)
+    out = {}
+    if rec:
+        sdir = os.path.join(pack, "store")
+        for rel, src, size, _old, srel in plan.stage:
+            h = plan.stage_hash.get(rel)
+            if srel is None and h in rec and src == os.path.join(sdir, h) and rec[h][0] == size:
+                out[src] = rec[h]
+    return out
+
+
 def recover(lib):
     """Finish an import that was interrupted (power cut, unplugged drive). Safe to call any time."""
     return commit.recover(lib)
@@ -106,13 +161,13 @@ def _target(lib, st, pack, anchors, now):
 
 
 def _prepare(lib, pack, anchors, now, verify, progress=None, keep_old=False, selection=None, accept_updates=None,
-             delete_removed=()):
+             delete_removed=(), store=None):
     if not os.path.isdir(lib):
         raise LibsyncError("The library folder does not exist: %s" % lib)
     commit.recover(lib)
     st = state.load_state(lib)
     v, adopted, man = _target(lib, st, pack, anchors, now)
-    store = Store(pack, verify, progress)
+    store = store or Store(pack, verify, progress)
     sel = selection if selection is not None else selmod.from_state(st)       # None: no selection, everything
     wanted = selmod.wanted_files(man, sel) if sel is not None else None
     plan = planmod.make_plan(lib, man, st, store.find, set(st["removed"]), keep_old=keep_old, wanted=wanted,
@@ -192,18 +247,50 @@ def import_pack(lib, pack, anchors, now=None, free_bytes=None, reserve=DEFAULT_R
 
     progress(phase, done, total) is called as work proceeds: "verify" and "stage" count bytes, "apply"
     counts operations. Raising from it cancels: before the journal is written the library is untouched;
-    afterwards recover() (run by every entry point) finishes the import."""
-    st, v, adopted, plan, store = _prepare(lib, pack, anchors, now, verify=True, progress=progress,
-                                          keep_old=keep_old, selection=selection,
-                                          accept_updates=accept_updates, delete_removed=delete_removed)
-    if progress and store.done:
-        progress("verify", store.done, store.done)
-    planmod.preflight(lib, plan)
-    free = _free(lib, free_bytes)
-    link = consume and _can_link(lib, plan)
-    need = plan.need_bytes_for(link)
-    if need + reserve > free:
-        raise InsufficientSpace(need, free, reserve)
+    afterwards recover() (run by every entry point) finishes the import.
+
+    consume=True and a <pack>/.verified.json written by the online downloader for this very manifest: a file whose
+    size, mtime_ns and inode still equal what the downloader noted after hashing it is not read a second time
+    (see commit.execute); every other file is verified as below. A USB/friend pack is never consume=True.
+
+    Reads each pack file once: planning and the free-space check use sizes only (a pack that cannot fit fails before
+    anything is read), and the content hash is checked while the file is copied into staging (commit.execute). A pack
+    file whose bytes are damaged is dropped from the plan (reported in `damaged`, counted as missing) and the plan is
+    made again, still before anything in the library has changed."""
+    store = Store(pack, False)
+    while True:
+        st, v, adopted, plan, store = _prepare(lib, pack, anchors, now, verify=False, keep_old=keep_old,
+                                              selection=selection, accept_updates=accept_updates,
+                                              delete_removed=delete_removed, store=store)
+        planmod.preflight(lib, plan)
+        free = _free(lib, free_bytes)
+        link = consume and _can_link(lib, plan)
+        need = plan.need_bytes_for(link)
+        if need + reserve > free:                       # sizes only: fail before reading or copying anything
+            raise InsufficientSpace(need, free, reserve)
+        new_state = _new_state(st, v, adopted, plan, selection)
+        meta = []
+        if adopted:
+            meta += [("manifest.json", v.man_bytes), ("manifest.json.sig", v.man_sig),
+                     ("delegation.json", v.deleg_bytes), ("delegation.json.sig", v.deleg_sig)]
+        meta.append(("state.json", state.state_bytes(new_state)))
+        trusted = _trusted(pack, v.man_bytes, plan) if link else None
+        listed = report.listed_paths(lib)              # before the commit replaces the manifest in force
+        try:
+            commit.execute(lib, plan, meta, link=link, progress=progress, trusted=trusted)
+        except commit.BadStagedFile as e:
+            if not e.from_pack or store.memo.get(e.h, 0) is None:
+                raise                                   # a damaged file already on the drive: Check my drive
+            store.mark_damaged(e.h)                     # nothing live was touched; plan again without it
+            continue
+        break
+    result = ImportResult(plan, adopted, new_state["version"], store.damaged)
+    result.report_written = bool(report.write_report(lib, report.News(result.summary, listed),
+                                                     v.man if adopted else {}, lang, now))  # best effort
+    return result
+
+
+def _new_state(st, v, adopted, plan, selection):
     new_state = {
         "format": 1,
         "version": max(st["version"], v.man["version"]) if adopted else st["version"],
@@ -216,17 +303,7 @@ def import_pack(lib, pack, anchors, now=None, free_bytes=None, reserve=DEFAULT_R
     selmod.carry(st, new_state)                         # the selection rides along; an explicit one replaces it
     if selection is not None:
         selmod.put_in_state(new_state, selection)
-    meta = []
-    if adopted:
-        meta += [("manifest.json", v.man_bytes), ("manifest.json.sig", v.man_sig),
-                 ("delegation.json", v.deleg_bytes), ("delegation.json.sig", v.deleg_sig)]
-    meta.append(("state.json", state.state_bytes(new_state)))
-    listed = report.listed_paths(lib)                  # before the commit replaces the manifest in force
-    commit.execute(lib, plan, meta, link=link, progress=progress)
-    result = ImportResult(plan, adopted, new_state["version"], store.damaged)
-    result.report_written = bool(report.write_report(lib, report.News(result.summary, listed),
-                                                     v.man if adopted else {}, lang, now))  # best effort
-    return result
+    return new_state
 
 
 def changes(lib, pack, anchors, now=None, selection=None, find_store=True):

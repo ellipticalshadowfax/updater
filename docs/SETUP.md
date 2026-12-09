@@ -208,6 +208,23 @@ PyInstaller cannot cross-compile, so `Launcher.exe` is built on a Windows runner
 Use `docs/windows-test-checklist.md` on a spare drive and a VM (Windows 10/11 modern; Windows
 7/8 for py38). Record what passed and what did not so the docs list only what was tested.
 
+### The Linux build
+
+PyInstaller builds for the OS it runs on, so build on Linux. Python, `stem` and PyNaCl are bundled into the program; Tor
+is added beside it (needs `python3-tk` on the build machine; the target needs only a desktop):
+
+```bash
+$PY -m pip install -r packaging/requirements-build-modern.txt
+$PY packaging/build.py modern                    # dist/modern/Launcher/{Launcher,_internal/}, then check_build.py
+$PY packaging/linux_tor.py dist/modern/Launcher  # pinned, checksummed Linux Tor Expert Bundle into Launcher/Tor/
+$PY packaging/check_build.py dist/modern/Launcher --forbid "<YOUR_NAME>" --forbid "<YOUR_HOSTNAME>"
+```
+
+Then add `trust.json`, `online.json`, `ClientAuth/` and `Library/` next to `Launcher`, as on Windows. A drive mounted
+`noexec`, or a `Tor/tor` without the executable bit, is reported by name when you press Update online; a `tor` on `PATH`
+is used if `Tor/tor` is absent. Bump `TOR_VERSION` and `TOR_BUNDLE_SHA256` in `linux_tor.py` together with the Windows pins.
+From source, `python -m launcher --app-dir <FOLDER>` works too (needs `pynacl` and `stem` installed).
+
 ## 6. Launcher releases, self-update and the first hop
 
 **Later updates (self-update, root-signed).** A launcher release is `System/launcher-release.json` plus a detached

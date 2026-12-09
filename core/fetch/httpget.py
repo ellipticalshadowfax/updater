@@ -3,10 +3,12 @@
 Requests carry only: Host, Accept-Encoding: identity, Connection: close, and (resume) Range. No
 User-Agent, cookies, referer or anything per-drive. Redirects are never followed.
 
-Slow mode asks open(..., reuse=True): the request then carries no Connection header (HTTP/1.1 keeps
-the connection open by default) and the connection is kept for the next chunk when the answer was read to its
-end; a connection the server has dropped meanwhile is replaced once, transparently (a GET can be repeated).
-Everything else still sends Connection: close on a fresh connection.
+The downloader asks open(..., reuse=True) for file data, chunks and block lists: the request then carries no
+Connection header (HTTP/1.1 keeps the connection open by default) and the connection is kept for the next request
+when the answer was read to its end, so thousands of small files cost a handful of Tor circuits instead of one each.
+A connection the server has dropped meanwhile is replaced once, transparently (a GET can be repeated), and one left
+idle for more than IDLE_LIMIT seconds is closed rather than reused (the server drops idle ones after 120 s).
+Everything else (the default) sends Connection: close on a fresh connection.
 
 Clearnet endpoints pass `tls=` (an ssl.SSLContext): the connection from `connect` is then wrapped in TLS with
 the host name as server name, and the certificate and name are checked by the context (the default context checks
@@ -15,8 +17,12 @@ both). Plain HTTP is used only without `tls`, i.e. inside Tor to an onion servic
 import http.client
 import socket
 import ssl
+import time
 
 from .errors import NetworkError, ServerError
+
+
+IDLE_LIMIT = 90        # seconds a kept connection may sit unused before it is closed instead of reused (< 100; server: 120)
 
 
 class Timeout(NetworkError):
@@ -82,7 +88,10 @@ class Response(object):
     def close(self):
         keep, self._keep = self._keep, None
         if keep is not None:
-            if self._resp.length == 0 and not self._resp.will_close:      # read to the end: ready for the next chunk
+            if self._resp.length == 0 and not self._resp.will_close:      # read to the end: ready for the next request
+                if not self._resp.isclosed():
+                    self._resp.read()                    # an empty body (404, 416) was never read: nothing to wait for
+                keep.touch()
                 return
             keep.discard(self._conn)
         try:
@@ -105,9 +114,13 @@ def parse_content_range(value):
 
 
 class Transport(object):
-    def __init__(self, host, port, connect, tls=None):
+    def __init__(self, host, port, connect, tls=None, clock=time.monotonic, idle_limit=IDLE_LIMIT):
         self.host, self.port, self._connect, self._tls = host, port, connect, tls
         self._kept = None
+        self._clock, self._idle_limit, self._used = clock, idle_limit, 0.0
+
+    def touch(self):
+        self._used = self._clock()
 
     def discard(self, conn):
         if self._kept is conn:
@@ -136,6 +149,8 @@ class Transport(object):
         """GET path. end (inclusive) makes the Range bounded; reuse keeps the connection for the next call."""
         if not path.startswith("/") or "\r" in path or "\n" in path or " " in path:
             raise ServerError("Bad request path.")
+        if self._kept is not None and self._clock() - self._used > self._idle_limit:
+            self.close_idle()                                # too long idle: the server may be about to drop it
         conn, old = (self._kept, True) if reuse and self._kept is not None else (None, False)
         for attempt in (0, 1):
             if conn is None:

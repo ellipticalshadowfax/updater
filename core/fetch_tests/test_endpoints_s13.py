@@ -603,8 +603,8 @@ class Switching(unittest.TestCase):
         A = Onion(self, pack)
         A.flaky["/store/" + h] = [99, flip(data, 70000)]
         self.socks(**{onion(0): A.port})
-        with self.assertRaises(HashMismatch):
-            self.fetcher(self.eps(("onion", onion(0)))).run()
+        res = self.fetcher(self.eps(("onion", onion(0)))).run()
+        self.assertEqual((res.status, res.failed), ("partial", [h[:8]]))
 
     def test_a_whole_file_hash_mismatch_also_moves_to_the_next_endpoint(self):
         env = self.env

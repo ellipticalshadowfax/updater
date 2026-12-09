@@ -58,9 +58,10 @@ class Partial(Base, unittest.TestCase):
         self.assertEqual(os.stat(p(self.lib, ROME)).st_nlink, 1)
 
     def test_nothing_complete_imports_nothing_and_raises(self):
-        first = self.url(ROME)                                           # highest priority: first download
+        for e in self.env.manifest(self.pack)["files"]:                  # every file drops after one byte
+            self.cut("/store/" + e["h"], 1)
         with self.assertRaises(NetworkError):
-            self.run_cut(first, 1)
+            self.fetcher(retries=0).run()
         self.assertEqual(content_files(self.lib), {})
         self.assertFalse(os.path.exists(os.path.join(self.lib, ".library", "state.json")))
 

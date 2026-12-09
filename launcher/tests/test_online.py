@@ -152,7 +152,7 @@ class Flow(Base):
         L = self.launcher()
         L.online_apply(L.online_preview().value)
         for _p, hdr in self.onion.requests:
-            self.assertEqual(sorted(hdr), ["accept-encoding", "connection", "host"])
+            self.assertEqual(sorted(hdr), ["accept-encoding", "host"])      # kept connection: no Connection header
         self.assertEqual(set(h for h, _ in self.socks.connects), {ONION})
 
 

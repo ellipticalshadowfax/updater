@@ -9,6 +9,8 @@ import json
 import math
 import os
 import random
+import stat
+import time
 
 from . import commit, manifest, paths, state, util
 from .errors import LibsyncError
@@ -16,6 +18,9 @@ from .errors import LibsyncError
 CHUNK = 1 << 20
 MODES = ("quick", "sample", "full")
 RECORD = "check-state.json"      # in .library/: files a hashing check verified (resume); never state.json
+CHECKPOINT_SECONDS = 60          # a resumable full check saves its record at least this often ...
+CHECKPOINT_FILES = 2000          # ... or after this many newly hashed files, whichever comes first (power cut: little is lost)
+_clock = time.monotonic
 
 
 class CheckReport(object):
@@ -140,6 +145,13 @@ def verify_library(lib, anchors, progress=None, mode="full", sample=0.05, resume
     def tick(n):
         if progress:
             progress("check", min(n, total), total)
+    mark = [_clock(), 0]                                    # last checkpoint time, files hashed since
+
+    def checkpoint():
+        mark[1] += 1
+        if use_record and (mark[1] >= CHECKPOINT_FILES or _clock() - mark[0] >= CHECKPOINT_SECONDS):
+            _save_record(lib, rec)                          # atomic: a power cut keeps the last complete record
+            mark[0], mark[1] = _clock(), 0
     try:
         for rel in names:
             h, size, col = have[rel]
@@ -154,7 +166,7 @@ def verify_library(lib, anchors, progress=None, mode="full", sample=0.05, resume
                 done += cost if counts else 0
                 continue
             rep.checked_files += 1
-            if paths.is_link(full) or not os.path.isfile(full):
+            if not stat.S_ISREG(s.st_mode) or (os.name == "nt" and s.st_file_attributes & 0x400):    # link or not a file
                 rep.damaged.append({"path": rel, "col": col, "size": size, "found": 0, "reason": "not_a_file"})
                 rep._stamp[rel] = (s.st_size, s.st_mtime_ns)
                 rec.pop(rel, None)
@@ -190,6 +202,7 @@ def verify_library(lib, anchors, progress=None, mode="full", sample=0.05, resume
                 rep.ok += 1
                 if use_record:
                     rec[rel] = [s.st_size, s.st_mtime_ns, h]
+                    checkpoint()
             else:
                 rep.damaged.append({"path": rel, "col": col, "size": size, "found": s.st_size, "reason": "changed"})
                 rep._stamp[rel] = (s.st_size, s.st_mtime_ns)
