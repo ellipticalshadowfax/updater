@@ -55,9 +55,8 @@ cd $REPO      && $PY -m unittest discover -s launcher/tests -t . # launcher (mod
 ```
 
 The Tk tests need a display and are skipped without one. To run them without windows appearing on your desktop, use a nested
-X server (never your real display):
-
-Xephyr must be installed first (the package name depends on your distribution). It needs a moment to start before the first test run uses it.
+X server (never your real display).
+Xephyr must be installed first (the package name depends on your distribution). It needs a moment to start before the first test run uses it:
 
 ```bash
 Xephyr :99 -screen 1280x900 -ac -no-host-grab &
